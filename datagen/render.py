@@ -95,12 +95,12 @@ BANK_DIRS = {'kick': ('kick',), 'snare': ('snare', 'clap'), 'hh': ('hat', 'openh
              'toms': ('tom',)}            # tom: toms split out of perc by name (Satyr); Helyx still hears them as perc
 
 
-def load_bank(root):
-    """Index a one-shot bank (see module doc). Returns {class: count}."""
-    root = Path(root)
+def load_bank(roots):
+    """Index one-shot bank folder(s) (see module doc); a list of roots is merged. Returns {class: count}."""
+    roots = [Path(r) for r in (roots if isinstance(roots, (list, tuple)) else [roots])]
     BANK.clear()
     for cls, dirs in BANK_DIRS.items():
-        fs = [(d, f) for d in dirs if (root / d).is_dir() for f in sorted((root / d).iterdir())
+        fs = [(d, f) for root in roots for d in dirs if (root / d).is_dir() for f in sorted((root / d).iterdir())
               if f.suffix.lower() in ('.wav', '.aif', '.aiff', '.flac') and not f.name.startswith('._')]
         if fs:
             BANK[cls] = fs
