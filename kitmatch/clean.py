@@ -308,7 +308,8 @@ def _sub_share(seg, cut=150):
     return float(X[f < cut].sum() / (X.sum() + 1e-12))
 
 
-def _drop_impostors(ks, split_dir, log, bass_like=0.5, kick_like=0.9, smear_sub=0.1, smear_out=3.0):
+def _drop_impostors(ks, split_dir, log, bass_like=0.5, kick_like=0.9, smear_sub=0.1, smear_out=3.0,
+                    bass_audible_db=-20.0):
     """Snare/perc sounds that are really the bass (distorted bass the first stage left in the drums)
     or really the kick (kick leaking into the perc stem). Bass: the sound's spectrum matches what the
     bass stem plays at the same moments. Kick: its fingerprint matches the main kick sound."""
@@ -334,7 +335,12 @@ def _drop_impostors(ks, split_dir, log, bass_like=0.5, kick_like=0.9, smear_sub=
             if bass is not None and on is not None and len(on):
                 L = int(0.15 * SR)
                 b = [bass[i:i + L] for i in on if i + L <= len(bass)]
-                if b and float(_spec(s['seg']) @ _spec(np.mean(b, 0))) >= bass_like:
+                bm = np.mean(b, 0) if b else None
+                # only bleed if the bass is actually playing there: KUIKI's main snare (Nov 2026) was
+                # dropped for "matching" a bass stem 49 dB quieter than it, i.e. near silence
+                loud = bm is not None and 10 * np.log10((bm ** 2).mean() / ((s['seg'][:L] ** 2).mean() + 1e-12)
+                                                         + 1e-12) > bass_audible_db
+                if loud and float(_spec(s['seg']) @ _spec(bm)) >= bass_like:
                     log(f'dropped a {s["role"]} sound heard {s["hits"]}x: it is the bass leaking in')
                     continue
         keep.append(s)
