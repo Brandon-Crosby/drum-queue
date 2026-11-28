@@ -19,6 +19,8 @@ Satyr (--arch bs_roformer, train/NEXT_RUN.md): a Band-Split RoFormer trained fro
 toms hh cymbals perc other), config_satyr.yaml. Its training data lives in /data6 (toms and cymbals split out
 of perc), so Helyx's /data never changes:
   modal run --detach train/modal_train.py::go --arch bs_roformer --run satyr-1 --hours 0.5 --synth 80 --init ''
+Satyr started from BSR's weights (ZFTurbo's MIT 4-stem BS-RoFormer; train/satyr_init.py, config_satyr_bsr.yaml):
+  modal run --detach train/modal_train.py::go --arch bs_roformer --run satyr-3 --hours 4 --synth 80 --init bsr
 """
 import os
 import subprocess
@@ -59,6 +61,8 @@ image = (
     .add_local_file(HERE / 'prep.py', '/repo/train/prep.py')
     .add_local_file(HERE / 'config_drumsplit.yaml', '/repo/train/config_drumsplit.yaml')
     .add_local_file(HERE / 'config_satyr.yaml', '/repo/train/config_satyr.yaml')
+    .add_local_file(HERE / 'config_satyr_bsr.yaml', '/repo/train/config_satyr_bsr.yaml')
+    .add_local_file(HERE / 'satyr_init.py', '/repo/train/satyr_init.py')
 )
 
 # arch -> (config, data folder on the volume). Satyr's data has toms and cymbals as their own stems.
@@ -158,10 +162,10 @@ def go(run: str = 'helyx-4', hours: float = 4.0, steps: int = 1000, resume: bool
     loss: 'stem' = per-stem L1-SNR (each stem counts equally, snare x snare_weight), 'mse' = MSST default.
     bleedless: >0 adds MSST's bleedless penalty (anything in a stem the true stem doesn't have, e.g. hiss
     between hits) with this coefficient; MSST's suggested value is 2e-5 (helyx-8).
-    arch: 'mdx23c' = Helyx; 'bs_roformer' = Satyr (from zero: pass --init '')."""
+    arch: 'mdx23c' = Helyx; 'bs_roformer' = Satyr (from zero: --init ''; from BSR's weights: --init bsr)."""
     if arch not in ARCH:
         raise SystemExit(f'--arch must be one of {sorted(ARCH)}')
-    if arch != 'mdx23c' and init == 'runs/helyx-3/last_mdx23c.ckpt':
+    if arch != 'mdx23c' and init == 'runs/helyx-3/last_mdx23c.ckpt':   # 'bsr' = start Satyr from BSR's weights
         init = ''                                  # a Helyx checkpoint can't start a Satyr run
     call = modal.Function.from_name('drumsplit-train', 'pipeline').spawn(run, hours, steps, resume, synth, init,
                                                                           loss, snare_weight, bleedless, arch)
@@ -199,6 +203,23 @@ def train_remote(run: str, hours: float, resume: bool, steps: int, init: str = '
                  snare_weight: float = 1.0, bleedless: float = 0.0, arch: str = 'mdx23c'):
     import yaml
     cfg_name, data_dir = ARCH[arch]
+    if arch == 'bs_roformer' and init == 'bsr':        # start from BSR's weights: its shape, converted once
+        cfg_name = 'config_satyr_bsr.yaml'
+        start_bsr = V / 'ckpt' / 'satyr_init_bsr.ckpt'
+        if not start_bsr.exists():
+            import sys as _s
+            import urllib.request
+            _s.path.insert(0, '/repo/train')
+            import satyr_init
+            (V / 'ckpt').mkdir(parents=True, exist_ok=True)
+            for f in satyr_init.BSR_FILES:
+                if not (V / 'ckpt' / f).exists():
+                    urllib.request.urlretrieve(satyr_init.BSR_URL + f, str(V / 'ckpt' / f))
+            c, h = satyr_init.convert(V / 'ckpt' / satyr_init.BSR_FILES[0], V / 'ckpt' / satyr_init.BSR_FILES[1],
+                                      f'/repo/train/{cfg_name}', start_bsr)
+            print(f'BSR start: {c} layers, {h} head tensors -> {start_bsr}', flush=True)
+            vol.commit()
+        init = str(start_bsr.relative_to(V))
     D = V / data_dir
     import json
     out = V / 'runs' / run
