@@ -170,12 +170,31 @@ class Bench:
         # how clean the drum bus is vs the real drums (sum of the answer key), before stage 2
         bus = {}
         try:
-            tb = [sf.read(str(W / 'truth' / f'{p}.wav'), dtype='float32', always_2d=True)[0]
-                  for p in ('kick', 'snare', 'hh', 'other_drums') if (W / 'truth' / f'{p}.wav').exists()]
-            db, _ = sf.read(str(W / 'drums.wav'), dtype='float32', always_2d=True)
+            from math import gcd
+            from scipy.signal import resample_poly
+            tb, tsr = [], None
+            for p in ('kick', 'snare', 'hh', 'other_drums'):
+                if (W / 'truth' / f'{p}.wav').exists():
+                    y, tsr = sf.read(str(W / 'truth' / f'{p}.wav'), dtype='float32', always_2d=True)
+                    tb.append(y)
+            db, dsr = sf.read(str(W / 'drums.wav'), dtype='float32', always_2d=True)
+            if dsr != tsr:                               # stage 1 writes 44.1 kHz; many answer keys are 48 kHz
+                g = gcd(tsr, dsr)
+                db = resample_poly(db, tsr // g, dsr // g, axis=0).astype('float32')
             n = min([len(db)] + [len(y) for y in tb])
             tr = sum(y[:n] for y in tb)
-            er = db[:n] - tr
+            db = db[:n]
+            # small offset search (+-50 ms) on 10 ms envelopes, so a latency shift doesn't read as bleed
+            hop = max(1, tsr // 100)
+            env = lambda z: np.sqrt((z[:len(z) // hop * hop].mean(1).reshape(-1, hop) ** 2).mean(1))
+            a, b = env(tr), env(db)
+            lags = range(-5, 6)
+            best = max(lags, key=lambda L: float(np.dot(a[max(0, L):len(a) + min(0, L)], b[max(0, -L):len(b) - max(0, L)])))
+            if best:
+                sh = best * hop
+                db = np.roll(db, sh, axis=0)
+            er = db - tr
+            sr = tsr
             bus['sdr'] = round(float(10 * np.log10((tr ** 2).sum() / ((er ** 2).sum() + 1e-12) + 1e-12)), 2)
             from scipy.signal import butter, sosfilt
             lo = butter(4, 120, 'low', fs=sr, output='sos')
