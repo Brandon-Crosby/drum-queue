@@ -21,6 +21,9 @@ of perc), so Helyx's /data never changes:
   modal run --detach train/modal_train.py::go --arch bs_roformer --run satyr-1 --hours 0.5 --synth 80 --init ''
 Satyr started from BSR's weights (ZFTurbo's MIT 4-stem BS-RoFormer; train/satyr_init.py, config_satyr_bsr.yaml):
   modal run --detach train/modal_train.py::go --arch bs_roformer --run satyr-3 --hours 4 --synth 80 --init bsr
+Continue Satyr from an earlier run (its config), with per-stem loss weights:
+  modal run --detach train/modal_train.py::go --arch bs_roformer --run satyr-4 --hours 4 --synth 80 \
+      --init runs/satyr-3/model_bs_roformer_ep_19_sdr_4.1711.ckpt --kick-weight 2 --snare-weight 1.25
 """
 import os
 import subprocess
@@ -133,7 +136,8 @@ def prep(synth: int = 80, synth_only: bool = False):
 
 @app.function(image=image, volumes={V: vol}, cpu=1, memory=2048, timeout=24 * 3600)
 def pipeline(run: str, hours: float, steps: int, resume: bool = False, synth: int = 0, init: str = '',
-             loss: str = 'stem', snare_weight: float = 1.5, bleedless: float = 0.0, arch: str = 'mdx23c'):
+             loss: str = 'stem', snare_weight: float = 1.5, bleedless: float = 0.0, arch: str = 'mdx23c',
+             kick_weight: float = 1.0, hh_weight: float = 1.0):
     """(Re)render `synth` synthesized clips, prep the songs, then train - all in the cloud.
     Modal reruns a job whose machine goes away (helyx-10, Nov 27 2026: rerun from scratch at 00:35, 1.75 GPU-h
     lost, 4 h clock restarted). A rerun of the same run goes straight back to training (train_remote resumes)."""
@@ -142,20 +146,22 @@ def pipeline(run: str, hours: float, steps: int, resume: bool = False, synth: in
     if (V / 'runs' / run / '_run.json').exists() and not resume:
         print(f'{run} already started: a rerun, so no new synth clips or prep; training picks up where it was',
               flush=True)
-        return train_remote.remote(run, hours, resume, steps, init, loss, snare_weight, bleedless, arch)
+        return train_remote.remote(run, hours, resume, steps, init, loss, snare_weight, bleedless, arch,
+                                   kick_weight, hh_weight)
     six = arch != 'mdx23c'
     if synth:
         for line in synth_part.starmap([(s, 10, six) for s in range(max(1, synth // 10))]):
             print(line, flush=True)
     held = prep_real.remote(six=six)
     print('held out for validation:', held, flush=True)
-    return train_remote.remote(run, hours, resume, steps, init, loss, snare_weight, bleedless, arch)
+    return train_remote.remote(run, hours, resume, steps, init, loss, snare_weight, bleedless, arch,
+                               kick_weight, hh_weight)
 
 
 @app.local_entrypoint()
 def go(run: str = 'helyx-4', hours: float = 4.0, steps: int = 1000, resume: bool = False, synth: int = 0,
        init: str = 'runs/helyx-3/last_mdx23c.ckpt', loss: str = 'mse', snare_weight: float = 1.0,
-       bleedless: float = 0.0, arch: str = 'mdx23c'):
+       bleedless: float = 0.0, arch: str = 'mdx23c', kick_weight: float = 1.0, hh_weight: float = 1.0):
     """Synth + prep + training as ONE job on the deployed app: safe to close the Mac right after.
     First: modal deploy train/modal_train.py   Then: modal run train/modal_train.py::go
     init: the checkpoint a NEW run starts from (path on the volume); ignored with --resume.
@@ -168,7 +174,8 @@ def go(run: str = 'helyx-4', hours: float = 4.0, steps: int = 1000, resume: bool
     if arch != 'mdx23c' and init == 'runs/helyx-3/last_mdx23c.ckpt':   # 'bsr' = start Satyr from BSR's weights
         init = ''                                  # a Helyx checkpoint can't start a Satyr run
     call = modal.Function.from_name('drumsplit-train', 'pipeline').spawn(run, hours, steps, resume, synth, init,
-                                                                          loss, snare_weight, bleedless, arch)
+                                                                          loss, snare_weight, bleedless, arch,
+                                                                          kick_weight, hh_weight)
     print(f'Started ({call.object_id}): synth clips, prep, then {hours} h of training on {run} ({arch}).')
     print('Safe to close the terminal or turn the Mac off now.')
     print('Watch it: modal.com -> Apps -> drumsplit-train (deployed) -> pipeline / train_remote')
@@ -200,7 +207,8 @@ def _committer(stop):
 
 @app.function(image=image, volumes={V: vol}, gpu='A100-40GB', cpu=8, memory=32768, timeout=24 * 3600)
 def train_remote(run: str, hours: float, resume: bool, steps: int, init: str = '', loss: str = 'mse',
-                 snare_weight: float = 1.0, bleedless: float = 0.0, arch: str = 'mdx23c'):
+                 snare_weight: float = 1.0, bleedless: float = 0.0, arch: str = 'mdx23c',
+                 kick_weight: float = 1.0, hh_weight: float = 1.0):
     import yaml
     cfg_name, data_dir = ARCH[arch]
     if arch == 'bs_roformer' and init == 'bsr':        # start from BSR's weights: its shape, converted once
@@ -220,6 +228,11 @@ def train_remote(run: str, hours: float, resume: bool, steps: int, init: str = '
             print(f'BSR start: {c} layers, {h} head tensors -> {start_bsr}', flush=True)
             vol.commit()
         init = str(start_bsr.relative_to(V))
+    cfg_src = f'/repo/train/{cfg_name}'
+    if arch == 'bs_roformer' and init and init != 'bsr' and (V / init.lstrip('/')).parent.joinpath('config.yaml').exists():
+        cfg_name = 'config_satyr_bsr.yaml'                               # satyr-3+ have BSR's shape
+        cfg_src = str((V / init.lstrip('/')).parent / 'config.yaml')     # e.g. satyr-4 from satyr-3: same shape
+        print(f'model shape from {cfg_src}', flush=True)
     D = V / data_dir
     import json
     out = V / 'runs' / run
@@ -250,6 +263,9 @@ def train_remote(run: str, hours: float, resume: bool, steps: int, init: str = '
                              '  modal volume put drumsplit-train <path>/MDX23C-DrumSep-aufr33-jarredou.ckpt '
                              '/ckpt/drumsep_mdx23c.ckpt')
     cfg = yaml.load(open(f'/repo/train/{cfg_name}'), Loader=yaml.FullLoader)
+    if cfg_src != f'/repo/train/{cfg_name}':          # continuing a run: its model shape, today's training settings
+        prev = yaml.load(open(cfg_src), Loader=yaml.FullLoader)
+        cfg['model'], cfg['audio'] = prev['model'], prev['audio']
     cfg['training']['num_steps'] = steps
     cfg['training']['num_epochs'] = 10_000              # we stop on time instead
     if not (resume and (out / 'config.yaml').exists()):
@@ -290,10 +306,17 @@ def train_remote(run: str, hours: float, resume: bool, steps: int, init: str = '
         if init:
             print(f'! init checkpoint {init} not found on the volume: starting from DrumSep', flush=True)
         cmd += ['--start_check_point', str(start), '--pre_valid']   # pre_valid = score before any training
+    env = dict(os.environ)
+    if arch == 'bs_roformer':
+        w = {'kick': kick_weight, 'snare': snare_weight, 'hh': hh_weight}
+        ws = [w.get(k, 1.0) for k in cfg['training']['instruments']]
+        if any(v != 1.0 for v in ws):
+            env['DRUMSPLIT_STEM_WEIGHTS'] = ','.join(str(v) for v in ws)
+            print('stem loss weights:', dict(zip(cfg['training']['instruments'], ws)), flush=True)
     print(' '.join(cmd), flush=True)
     stop = threading.Event()
     threading.Thread(target=_committer, args=(stop,), daemon=True).start()
-    p = subprocess.Popen(cmd, cwd='/msst')
+    p = subprocess.Popen(cmd, cwd='/msst', env=env)
     deadline = st['deadline']
     while p.poll() is None and time.time() < deadline:
         time.sleep(30)

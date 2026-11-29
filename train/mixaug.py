@@ -28,7 +28,7 @@ noisebed(res, instruments, aug)  a noise bed under the whole mix - tape/console 
                                  KUIKI's hats loop hissed).
 
 Config (augmentations:): aligned_prob, restack_prob, darken_prob, onbeat_prob, nokick_prob, quiethats_prob, layerkick_prob,
-noisebed_prob, master_prob. All off when missing.
+brightkick_prob, noisebed_prob, master_prob. All off when missing.
 """
 import numpy as np
 
@@ -231,6 +231,30 @@ def _kick_layer(rng):
     click *= 10 ** (rng.uniform(-26, -12) / 20) / (np.abs(click).max() + 1e-9)
     use = rng.uniform()
     return (knock if use < 0.8 else 0) + (click if use > 0.2 else 0)
+
+
+def brightkick(res, instruments, aug, rng=np.random):
+    """Bright, driven kicks, all still in the kick target. Reggaeton/dembow kicks carry a lot of top
+    (click, beater, saturation): satyr-3 on T VEO SOLA (Nov 28 2026) gave those kicks 4.5 dB SDR and the
+    producer heard them as hard to tell from the snare/hats. A high shelf of +4-12 dB from 2-5 kHz and a
+    soft clip with 0-10 dB of drive on the whole kick stem, then back to its own peak."""
+    p = _get(aug, 'brightkick_prob')
+    if p <= 0 or rng.uniform() >= p or 'kick' not in instruments:
+        return res
+    r, was = _np(res)
+    k = instruments.index('kick')
+    pk = np.abs(r[k]).max()
+    if pk < 1e-4:
+        return res
+    from scipy.signal import butter, sosfilt
+    r = r.copy()
+    x = r[k]
+    hp = sosfilt(butter(1, rng.uniform(2000, 5000), 'high', fs=SR, output='sos'), x, axis=-1)
+    x = x + (10 ** (rng.uniform(4, 12) / 20) - 1) * hp                  # first-order high shelf
+    drive = 10 ** (rng.uniform(0, 10) / 20)
+    x = np.tanh(drive * x / (np.abs(x).max() + 1e-9))
+    r[k] = (x * pk / (np.abs(x).max() + 1e-9)).astype(r.dtype)
+    return _back(r, was)
 
 
 def layerkick(res, instruments, aug, rng=np.random):
