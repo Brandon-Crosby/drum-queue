@@ -220,7 +220,7 @@ class Bench:
                         if np.abs(t6[:m]).max() > 1e-4:
                             sdr6[k] = round(float(10 * np.log10((t6[:m] ** 2).sum() / (((t6[:m] - e6[:m]) ** 2).sum() + 1e-12) + 1e-12)), 2)
                 res = dict(res)
-                res['perc'] = res.pop('perc') + res.pop('toms') + res.pop('cymbals')
+                res['perc'] = res.pop('perc', 0) + res.pop('toms') + res.pop('cymbals')   # 5-stem drum models have no perc
             names = {'perc': 'toms'}                     # score.py's kit names; perc sits where toms were
             for k, v in res.items():
                 sf.write(str(est / f"{names.get(k, k)}.wav"), v.T, sr, subtype='FLOAT')
