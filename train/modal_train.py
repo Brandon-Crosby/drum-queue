@@ -26,7 +26,7 @@ Continue Satyr from an earlier run (its config), with per-stem loss weights:
       --init runs/satyr-3/model_bs_roformer_ep_19_sdr_4.1711.ckpt --kick-weight 2 --snare-weight 1.25
 Satyr from the test-app drum model (upload runs/test-app first):
   modal run --detach train/modal_train.py::go --arch bs_roformer --run satyr-5 --hours 4 --synth 80 --init test-app \
-      --kick-weight 2 --snare-weight 1.25
+      --snare-weight 1   (equal stem weights: satyr-4's kick x2 made the kick stem greedy)
 """
 import os
 import subprocess
