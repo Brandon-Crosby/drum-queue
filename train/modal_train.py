@@ -24,6 +24,9 @@ Satyr started from BSR's weights (ZFTurbo's MIT 4-stem BS-RoFormer; train/satyr_
 Continue Satyr from an earlier run (its config), with per-stem loss weights:
   modal run --detach train/modal_train.py::go --arch bs_roformer --run satyr-4 --hours 4 --synth 80 \
       --init runs/satyr-3/model_bs_roformer_ep_19_sdr_4.1711.ckpt --kick-weight 2 --snare-weight 1.25
+Satyr from the test-app drum model (upload runs/test-app first):
+  modal run --detach train/modal_train.py::go --arch bs_roformer --run satyr-5 --hours 4 --synth 80 --init test-app \
+      --kick-weight 2 --snare-weight 1.25
 """
 import os
 import subprocess
@@ -65,6 +68,7 @@ image = (
     .add_local_file(HERE / 'config_drumsplit.yaml', '/repo/train/config_drumsplit.yaml')
     .add_local_file(HERE / 'config_satyr.yaml', '/repo/train/config_satyr.yaml')
     .add_local_file(HERE / 'config_satyr_bsr.yaml', '/repo/train/config_satyr_bsr.yaml')
+    .add_local_file(HERE / 'config_satyr_t.yaml', '/repo/train/config_satyr_t.yaml')
     .add_local_file(HERE / 'satyr_init.py', '/repo/train/satyr_init.py')
 )
 
@@ -228,6 +232,21 @@ def train_remote(run: str, hours: float, resume: bool, steps: int, init: str = '
             print(f'BSR start: {c} layers, {h} head tensors -> {start_bsr}', flush=True)
             vol.commit()
         init = str(start_bsr.relative_to(V))
+    if arch == 'bs_roformer' and init == 'test-app':   # start from the test-app drum model (runs/test-app/)
+        cfg_name = 'config_satyr_t.yaml'
+        start_t = V / 'ckpt' / 'satyr_init_testapp.ckpt'
+        src_t = V / 'runs' / 'test-app' / 'model_bs_roformer_test_app.ckpt'
+        if not start_t.exists():
+            if not src_t.exists():
+                raise SystemExit('upload it first: modal volume put drumsplit-train <folder>/test-app runs/test-app')
+            import sys as _s
+            _s.path.insert(0, '/repo/train')
+            import satyr_init
+            (V / 'ckpt').mkdir(parents=True, exist_ok=True)
+            c, h = satyr_init.convert_testapp(src_t, f'/repo/train/{cfg_name}', start_t)
+            print(f'test-app start: {c} layers, {h} head tensors -> {start_t}', flush=True)
+            vol.commit()
+        init = str(start_t.relative_to(V))
     cfg_src = f'/repo/train/{cfg_name}'
     if arch == 'bs_roformer' and init and init != 'bsr' and (V / init.lstrip('/')).parent.joinpath('config.yaml').exists():
         cfg_name = 'config_satyr_bsr.yaml'                               # satyr-3+ have BSR's shape
