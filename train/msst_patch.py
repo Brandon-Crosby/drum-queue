@@ -70,6 +70,7 @@ def patch(root: Path):
     patch_tripwire(root)
     patch_silent_valid(root)
     patch_sdpa_priority(root)
+    patch_roformer_stem_weights(root)
     print('msst patched: stem_l1_snr_loss, mixaug (aligned grooves, restack, master chain), NaN tripwire, '
           'no score for a stem a validation song does not have')
 
@@ -111,6 +112,30 @@ def patch_sdpa_priority(root: Path):
         s = f.read_text()
         if 'set_priority=True' in s:
             f.write_text(s.replace(', set_priority=True)', ')'))
+
+
+def patch_roformer_stem_weights(root: Path):
+    """MSST always trains a RoFormer on its own built-in loss (L1 + multi-resolution STFT, every stem equal):
+    --loss / --stem_loss_weights are replaced for 'roformer' models (utils/settings.py), so satyr-1..3 never got
+    per-stem weights. This weights the built-in loss itself: DRUMSPLIT_STEM_WEIGHTS="w1,w2,..." (config
+    instrument order, normalized to mean 1) scales each stem's output and target before both loss terms, so a
+    stem with weight 2 counts twice. Unset: the loss is unchanged."""
+    f = root / 'models' / 'bs_roformer' / 'bs_roformer.py'
+    s = f.read_text()
+    if 'DRUMSPLIT_STEM_WEIGHTS' in s:
+        return
+    a = """        target_sel = target[:, stem_ids]
+        loss = F.l1_loss(recon_audio, target_sel)"""
+    assert s.count(a) == 1, 'bs_roformer.py: loss line not found'
+    s = s.replace(a, """        target_sel = target[:, stem_ids]
+        import os as _os
+        _w = _os.environ.get('DRUMSPLIT_STEM_WEIGHTS')
+        if _w:                                   # (drumsplit) per-stem loss weights, mean 1
+            _w = torch.tensor([float(v) for v in _w.split(',')], device=recon_audio.device, dtype=recon_audio.dtype)
+            _w = (_w / _w.mean())[torch.as_tensor(stem_ids, device=_w.device)].view(1, -1, 1, 1)
+            recon_audio, target_sel = recon_audio * _w, target_sel * _w
+        loss = F.l1_loss(recon_audio, target_sel)""", 1)
+    f.write_text(s)
 
 
 def patch_silent_valid(root: Path):
@@ -174,6 +199,7 @@ def patch_dataset(root: Path):
                 res = mixaug.nokick(res, list(self.instruments), _aug)
                 res = mixaug.quiethats(res, list(self.instruments), _aug)
                 res = mixaug.layerkick(res, list(self.instruments), _aug)
+                res = mixaug.brightkick(res, list(self.instruments), _aug)
                 res = mixaug.noisebed(res, list(self.instruments), _aug)""", 1)
     a = """        if self.dataset_type != 6 and self.dataset_type!=7:
             mix = res.sum(0)
