@@ -67,10 +67,24 @@ body.home .top{position:absolute;inset:0 0 auto;color:#fff;text-shadow:0 1px 12p
 .dropbar:hover .upi,.dropbar.over .upi{transform:translateY(-4px)}
 .dropbar:hover{background:#fff}
 .dropbar.over{transform:scale(1.02);background:#fff;outline:2px solid var(--red)}
-/* a song dragged anywhere over the page: the whole page is the drop zone */
-body.dragging::after{content:"Drop to split";position:fixed;inset:12px;z-index:9999;display:flex;align-items:center;justify-content:center;
-  border:3px dashed var(--red);border-radius:18px;background:rgba(20,18,16,.72);color:#fff;font-size:clamp(28px,5vw,56px);
-  letter-spacing:-.01em;pointer-events:none}
+/* a song dragged anywhere over the page: a frosted veil with the hero's own thin frame */
+.dropveil{position:fixed;inset:0;z-index:9998;display:grid;place-items:center;pointer-events:none;opacity:0;visibility:hidden;
+  background:rgba(33,42,37,.52);backdrop-filter:blur(12px) saturate(.85);-webkit-backdrop-filter:blur(12px) saturate(.85);
+  transition:opacity .5s var(--ease-out),visibility 0s linear .5s}
+.dropveil.on{opacity:1;visibility:visible;transition:opacity .5s var(--ease-out)}
+.dv-frame{width:min(460px,78vw);padding:clamp(34px,4vw,56px) clamp(24px,3vw,44px);border:1px solid rgba(255,255,255,.7);
+  display:flex;flex-direction:column;align-items:center;gap:18px;text-align:center;color:var(--cream);
+  transform:translateY(10px) scale(.985);transition:transform .7s var(--ease-out)}
+.dropveil.on .dv-frame{transform:none}
+/* one frame at a time: the hero's own box steps back while a song is over the page */
+body.dropping .frame,html.js body.dropping .frame[data-reveal].in{opacity:0;transition:opacity .5s var(--ease-out)}
+.dv-eyebrow{font-size:12px;font-weight:500;letter-spacing:.22em;text-transform:uppercase;opacity:.7}
+.dv-title{font-weight:300;font-size:clamp(44px,6vw,80px);line-height:.95;letter-spacing:-.045em}
+.dv-sub{font-size:15px;opacity:.78}
+.dv-drop{position:relative;width:1px;height:64px;overflow:hidden;background:rgba(255,255,255,.18)}
+.dv-drop::after{content:"";position:absolute;left:0;top:-40%;width:1px;height:40%;background:var(--cream);animation:dvfall 1.8s var(--ease) infinite}
+@keyframes dvfall{to{top:100%}}
+@media (prefers-reduced-motion:reduce){.dv-drop::after{animation:none;top:30%}.dropveil,.dv-frame{transition:none}}
 .dropbar.dark{background:var(--green);color:var(--cream);padding:24px 22px;font-size:19px}
 .dropbar.dark:hover{background:#24302a}
 .frame #ts{margin-top:10px}.frame #ts:empty{display:none}
