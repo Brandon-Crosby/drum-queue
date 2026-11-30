@@ -67,6 +67,10 @@ body.home .top{position:absolute;inset:0 0 auto;color:#fff;text-shadow:0 1px 12p
 .dropbar:hover .upi,.dropbar.over .upi{transform:translateY(-4px)}
 .dropbar:hover{background:#fff}
 .dropbar.over{transform:scale(1.02);background:#fff;outline:2px solid var(--red)}
+/* a song dragged anywhere over the page: the whole page is the drop zone */
+body.dragging::after{content:"Drop to split";position:fixed;inset:12px;z-index:9999;display:flex;align-items:center;justify-content:center;
+  border:3px dashed var(--red);border-radius:18px;background:rgba(20,18,16,.72);color:#fff;font-size:clamp(28px,5vw,56px);
+  letter-spacing:-.01em;pointer-events:none}
 .dropbar.dark{background:var(--green);color:var(--cream);padding:24px 22px;font-size:19px}
 .dropbar.dark:hover{background:#24302a}
 .frame #ts{margin-top:10px}.frame #ts:empty{display:none}
