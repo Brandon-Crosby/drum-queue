@@ -13,12 +13,15 @@ The test set is what eval/make_testset.py writes: one folder per beat with mix.f
 answer-key stems (kick, snare, hh, other_drums, rest). This uploads it to a private Modal volume
 (only beats not uploaded yet), splits every beat with the site's pipeline on GPUs in parallel,
 scores each against its answer key with eval/score.py, and prints one scoreboard.
-Results are saved to eval_results/<date>-<label>.json, so a new model can be compared to this run.
+Results are saved to eval_results/<date>-<label>.json, so a new model can be compared to this run, and copied
+to the eval volume's /results/ so everyone in the Modal workspace has them. Each run also prints the launch
+bar (eval/launch_bar.py).
 Beats that contain sample-pack sounds are for TESTING only - never use this set for training.
 """
 import datetime as dt
 import json
 import os
+import sys
 from pathlib import Path
 
 import modal
@@ -396,11 +399,21 @@ def main(testset: str = '~/DrumSplits/testset', only: str = '', label: str = 'cu
     results = list(Bench(ckpt=ckpt, source=mix, chunk_s=chunk, stage1=stage1).run.starmap(args, return_exceptions=True))
     results = [r if isinstance(r, dict) else {'beat': b, 'error': repr(r)} for b, r in zip(beats, results)]
     print('\n' + board(results))
+    sys.path.insert(0, str(HERE))
+    from launch_bar import report as launch_report   # is it good enough to go public? (eval/launch_bar.py)
+    print(launch_report(results))
     out = Path('eval_results')
     out.mkdir(exist_ok=True)
     f = out / f"{dt.date.today().isoformat()}-{label}.json"
     f.write_text(json.dumps(results, indent=1))
     print(f'\nSaved {f}')
+    try:                                          # shared copy, so everyone in the workspace sees every run
+        with vol.batch_upload(force=True) as up:
+            up.put_file(str(f), f'/results/{f.name}')
+        print(f'Also saved to Modal: drumsplit-eval /results/{f.name}  '
+              f'(get them all: modal volume get drumsplit-eval /results ./eval_results)')
+    except Exception as e:                        # the local file is the record; never fail the run on this
+        print(f'! could not copy the results to Modal: {e!r}')
     if listen.lower() == 'all':
         print(f'\nTo download every split: modal volume get drumsplit-eval "/listen/{label}" ~/DrumSplits/splits')
     if listen_beat:
