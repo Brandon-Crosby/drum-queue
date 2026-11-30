@@ -273,13 +273,25 @@ def kit_sounds(stems, find, dedupe=0.95, min_left_db=-12.0, log=lambda line: Non
         oth = [loaded[r] for r in loaded if r != 'hh']
         _, hs = sounds(loaded['hh'], others=oth)
         out += [dict(role='hh', seg=s['seg'], hits=s['hits'], onsets=s['onsets']) for s in hs]
-    # drop near-duplicates across the pools (same sound found twice): keep the one with more hits
+    # drop near-duplicates across the pools (same sound found twice): keep the one with more hits, but a
+    # kick always wins over a look-alike from another pool. bbq mix / balbikiu (Nov 2026): the 808 that hits
+    # with every kick came out as a 45-hit 'stacked' sound, out-counted the two real kicks (27, 18 hits) and
+    # deleted them as duplicates, then was itself dropped as sub-bass: the kit had no kick at all
     vs = [fp(s['seg']) for s in out]
     keep = []
-    for i in sorted(range(len(out)), key=lambda i: -out[i]['hits']):
+    for i in sorted(range(len(out)), key=lambda i: (out[i]['role'] != 'kick', -out[i]['hits'])):
         if vs[i] is None:
             continue
-        if any(float(vs[i] @ vs[j]) >= dedupe for j in keep):
+        dup = next((j for j in keep if float(vs[i] @ vs[j]) >= dedupe), None)
+        if dup is not None:
+            # the same sound found twice in one pool (e.g. a kick split in two by clean_kicks): its hits
+            # are still that sound's hits, so they go to the copy kept (else the kick loop and the MIDI
+            # lose them: bbq mix's kick played 45x, but only 27 were left)
+            a, b = out[dup], out[i]
+            if GROUP.get(a['role']) == GROUP.get(b['role']) and a.get('onsets') is not None \
+                    and b.get('onsets') is not None:
+                on = np.unique(np.concatenate([np.asarray(a['onsets']), np.asarray(b['onsets'])]))
+                out[dup] = dict(a, onsets=on, hits=len(on))
             continue
         keep.append(i)
     return [dict(out[i], fp=vs[i]) for i in keep]
