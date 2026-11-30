@@ -1,0 +1,56 @@
+# Snare/clap one-shots that are really kicks, 808s or kick+snare layers: left out of the bank - one per line: <bank folder>/<file name>. Found by measuring every snare/clap one-shot (Nov 30 2026):
+# dark = over 40% of the energy below 150 Hz; kick-like = dark AND no crack (above 2 kHz under -30 dB, 300 Hz-2 kHz
+# under 1%). The producer listened to 30 dark ones: the 2 kick-like ones were kicks, the other 28 snares.
+clap/1692e477_Clap 16.flac
+clap/23e8f586_clap_young snappa.wav
+clap/25de94d4_clap_FIERCEV3 - CLAP 5.wav
+clap/3e1d0202_clap_KSHMR_sok5_kick_pop_snapper.wav
+clap/6c6d2b14_clap_DillaSnapKick.wav
+clap/9fb7733c_DAM_K1.flac
+clap/a9e9b8f4_clap_CLAP GIMME.wav
+clap/c1fedbb0_clap verb.flac
+clap/e1cd03db_clap_SNAP NO NAME 2.wav
+clap/e8cc87ef_clap_SNAP NO NAME.wav
+clap/ed34d9c9_CLAP WIT IT kick.flac
+snare/01473855_snare_@Plugins25 - @Flywavs - Snare - 23.wav
+snare/0a8f0b22_snare_[CALLE] SNARE [10].wav
+snare/155ea386_snare_BOMBOS_DUROS_INSIDE THIS KICK THERE IS A SNARE.wav
+snare/19221df1_snare_vbo - bali (snare).wav
+snare/1a753694_PBJ Snare - Hall.flac
+snare/1e02792a_CRY SNR - CLOUDS.flac
+snare/1f1b3e_(PRISMA) RIM - AURA.wav
+snare/201b24b2_Snare Ahogao.flac
+snare/251b3dcd_snare_BWB WMH SNARE (35)_10.wav
+snare/282cdf75_rim_[sv] rim02.wav
+snare/2d094da7_snare_BOMBOS_SUAVES_kicksnare6.wav
+snare/3009ac36_kick snare 002.flac
+snare/3d62dbba_snare_@Plugins25 - @Flywavs - Snare - 30.wav
+snare/4887bbe0_snare_Snare 7 (Benny Sings - Late At Night).wav
+snare/49316fde_DS19909Snare.flac
+snare/4b2501d0_KICK_RIMS.flac
+snare/55728b6e_MaxV - Rim.flac
+snare/72ad4282_snare_just blaze r.rocksnr.WAV
+snare/7c9b8168_rim_(PRISMA) RIM - AURA.wav
+snare/7e5d50cd_snare_W1_S (49).wav
+snare/945c61bc_Snare05.flac
+snare/96f1f837_rim__RIM_KICK.wav
+snare/a0dcd3a4_SNARERAFY5.flac
+snare/a1729b16_SNARERAFY6.flac
+snare/a7280433_snare_NKT_160_Drums_Kick_SD.wav
+snare/a86439fe_yeezus_SNR.flac
+snare/aaeadffa_808.flac
+snare/ab311e8d_rim_[sv] rim03.wav
+snare/af472292_snare_[CRY] SNR - CLOUDS.wav
+snare/b211b50d_snare__DESEO_SNARE.wav
+snare/b244b3_[sv] rim01.wav
+snare/b9f6db1d_snare_[sv] snare04.wav
+snare/be65ba6c_NM - Soda (Snare).flac
+snare/cd322b07_LA_MASACRE_BASS_N_SNARE.flac
+snare/d3a8db98_snare_AU_FLR_snare_one_shot_10.wav
+snare/da28d390_rim_[sv] rim01.wav
+snare/e88d8637_Snare (21).flac
+snare/f30a4b_just blaze r.rocksnr.WAV
+snare/fd916456_snare_ANDRS_MRCIO_drum_one_shot_snare_ton_01.wav
+snare/lauzi_1f1b3e_(PRISMA) RIM - AURA.wav
+snare/lauzi_b244b3_[sv] rim01.wav
+snare/lauzi_f30a4b_just blaze r.rocksnr.WAV

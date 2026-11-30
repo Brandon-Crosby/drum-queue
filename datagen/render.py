@@ -14,6 +14,7 @@ real kicks with their knock and clipping, layered claps, real shakers, which syn
 """
 import argparse
 import json
+import os
 from pathlib import Path
 
 import numpy as np
@@ -95,15 +96,32 @@ BANK_DIRS = {'kick': ('kick',), 'snare': ('snare', 'clap'), 'hh': ('hat', 'openh
              'toms': ('tom',)}            # tom: toms split out of perc by name (Satyr); Helyx still hears them as perc
 
 
+def _name_list(name):
+    """Lines of a list beside this file ('folder/file name'; # comments), as a set. Missing file: empty."""
+    p = Path(__file__).resolve().parent / name
+    if not p.exists():
+        return set()
+    return {ln.strip() for ln in p.read_text().splitlines() if ln.strip() and not ln.startswith('#')}
+
+
 def load_bank(roots):
     """Index one-shot bank folder(s) (see module doc); a list of roots is merged. Returns {class: count}."""
     roots = [Path(r) for r in (roots if isinstance(roots, (list, tuple)) else [roots])]
     BANK.clear()
+    skip = _name_list('bank_exclude.txt')      # 'snares' that are really kicks / 808s (measured, ear-checked)
     for cls, dirs in BANK_DIRS.items():
         fs = [(d, f) for root in roots for d in dirs if (root / d).is_dir() for f in sorted((root / d).iterdir())
-              if f.suffix.lower() in ('.wav', '.aif', '.aiff', '.flac') and not f.name.startswith('._')]
+              if f.suffix.lower() in ('.wav', '.aif', '.aiff', '.flac') and not f.name.startswith('._')
+              and f'{d}/{f.name}' not in skip]
         if fs:
             BANK[cls] = fs
+    # dark snares are ~5% of the bank, so the models learned 'lots of low end = kick' and file deep snares as
+    # kick (peach white claw, Nov 2026). DRUMSPLIT_DARK_SNARE_BOOST=n plays them n times as often.
+    boost = int(os.environ.get('DRUMSPLIT_DARK_SNARE_BOOST', '1') or 1)
+    if boost > 1 and BANK.get('snare'):
+        dark = _name_list('bank_dark_snares.txt')
+        extra = [e for e in BANK['snare'] if f'{e[0]}/{e[1].name}' in dark]
+        BANK['snare'] = BANK['snare'] + extra * (boost - 1)
     # toms filed under perc (oneshots-v2: 1,044 of 13,593 by name) play as toms: Satyr learns them as their
     # own stem; for Helyx prep.py sums toms into perc, so nothing changes there. No files are moved.
     toms = [e for e in BANK.get('perc', []) if drumroles.TOMS.search(e[1].stem)]
