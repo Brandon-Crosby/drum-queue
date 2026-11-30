@@ -34,19 +34,35 @@ try {
 const MIX_LABEL = { htdemucs_ft: 'Demucs', bs_roformer_4stem: 'BS-RoFormer' };
 let MIX = '';
 try { MIX = localStorage.getItem('dsMix') || ''; } catch (_) {}
+// ...and stage 2 (drums -> kick/snare/perc/hats): the site's own model first, then the ones to A/B.
+const KIT_LABEL = { 'helyx-10': 'Helyx-10', 'test-app': 'test-app', 'best-of-both': 'Best of both (satyr-5 kick + test-app)' };
+let KIT = '';
+try { KIT = localStorage.getItem('dsKit') || ''; } catch (_) {}
+function pick(label, aria, choices, names, value, save) {
+  const w = document.createElement('span'); w.className = 'mixpick'; w.append(label);
+  const sel = document.createElement('select'); sel.setAttribute('aria-label', aria);
+  for (const m of choices) { const o = document.createElement('option'); o.value = m; o.textContent = names[m] || m; sel.append(o); }
+  sel.value = value;
+  sel.onchange = () => save(sel.value);
+  w.append(sel);
+  return w;
+}
 function teamBadge() {
   const b = document.createElement('div'); b.className = 'teambadge';
   b.append('Team mode: your splits are kept for testing');
   fetch('/api/mixes').then(r => r.json()).then(d => {
     const ch = (d && d.choices) || [];
-    if (ch.length < 2) return;
-    if (!ch.includes(MIX)) MIX = ch[0];
-    const w = document.createElement('span'); w.className = 'mixpick'; w.append(' · Drums from the song: ');
-    const sel = document.createElement('select'); sel.setAttribute('aria-label', 'Model that pulls the drums out of the song');
-    for (const m of ch) { const o = document.createElement('option'); o.value = m; o.textContent = MIX_LABEL[m] || m; sel.append(o); }
-    sel.value = MIX;
-    sel.onchange = () => { MIX = sel.value; try { localStorage.setItem('dsMix', MIX); } catch (_) {} };
-    w.append(sel); b.append(w);
+    if (ch.length >= 2) {
+      if (!ch.includes(MIX)) MIX = ch[0];
+      b.append(pick(' · Drums from the song: ', 'Model that pulls the drums out of the song', ch, MIX_LABEL, MIX,
+        v => { MIX = v; try { localStorage.setItem('dsMix', MIX); } catch (_) {} }));
+    }
+    const kits = (d && d.kits) || [];
+    if (kits.length >= 2) {
+      if (!kits.includes(KIT)) KIT = kits[0];
+      b.append(pick(' · Drum model: ', 'Model that splits the drums into kick, snare, percussion and hats', kits, KIT_LABEL, KIT,
+        v => { KIT = v; try { localStorage.setItem('dsKit', KIT); } catch (_) {} }));
+    }
   }).catch(() => {});
   document.body.prepend(b);
 }
@@ -137,7 +153,7 @@ async function start(f) {
   if (!ready) return showMsg('Please finish the "verify you are human" check above, then try again.');
   busy = true; stopMixer(); openJob(f.name); setStep('upload', 0);
   const fd = new FormData(); fd.append('file', f, f.name); fd.append('token', tsToken);
-  if (TEAM) { fd.append('team', TEAM); if (MIX) fd.append('mix', MIX); }
+  if (TEAM) { fd.append('team', TEAM); if (MIX) fd.append('mix', MIX); if (KIT) fd.append('kit', KIT); }
   const x = new XMLHttpRequest();
   x.open('POST', '/api/jobs');
   x.upload.onprogress = e => { if (e.lengthComputable) setStep('upload', Math.round(e.loaded / e.total * 100)); };
@@ -216,7 +232,8 @@ async function poll(id) {
   try { const r = await fetch('/api/jobs/' + id); j = await r.json(); if (!r.ok) throw new Error(j.error || 'Not found'); }
   catch (e) { $('#steps').hidden = true; showMsg(e.message === 'Failed to fetch' ? 'Lost connection. Retrying…' : e.message); if (e.message === 'Failed to fetch') pollT = setTimeout(() => poll(id), 4000); return; }
   if (current !== id) return;
-  $('#jname').textContent = (j.name || 'Your song') + (j.mix ? ` · ${MIX_LABEL[j.mix] || j.mix}` : '');
+  $('#jname').textContent = (j.name || 'Your song') + (j.mix ? ` · ${MIX_LABEL[j.mix] || j.mix}` : '')
+    + (j.kit ? ` · ${KIT_LABEL[j.kit] || j.kit}` : '');
   const live = j.status === 'queued' || j.status === 'running';
   $('#cancelrow').hidden = !live;
   if (j.status === 'done' || j.status === 'error') tsUnpark();
