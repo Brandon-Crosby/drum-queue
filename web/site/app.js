@@ -145,8 +145,8 @@ veil.className = 'dropveil'; veil.setAttribute('aria-hidden', 'true');
 veil.innerHTML = '<div class="dv-frame"><span class="dv-eyebrow">DrumSplitter</span><span class="dv-title">Let it go</span>'
   + '<span class="dv-drop"></span><span class="dv-sub">Drop anywhere to split the drums</span></div>';
 document.body.append(veil);
-const endDrag = () => { dragDepth = 0; veil.classList.remove('on'); };
-window.addEventListener('dragenter', e => { if (!fileDrag(e)) return; e.preventDefault(); dragDepth++; if (!busy) veil.classList.add('on'); });
+const endDrag = () => { dragDepth = 0; veil.classList.remove('on'); document.body.classList.remove('dropping'); };
+window.addEventListener('dragenter', e => { if (!fileDrag(e)) return; e.preventDefault(); dragDepth++; if (!busy) { veil.classList.add('on'); document.body.classList.add('dropping'); } });
 window.addEventListener('dragover', e => { if (!fileDrag(e)) return; e.preventDefault(); e.dataTransfer.dropEffect = busy ? 'none' : 'copy'; });
 window.addEventListener('dragleave', e => { if (!fileDrag(e)) return; if (--dragDepth <= 0) endDrag(); });
 window.addEventListener('drop', e => {

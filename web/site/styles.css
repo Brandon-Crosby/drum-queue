@@ -76,6 +76,8 @@ body.home .top{position:absolute;inset:0 0 auto;color:#fff;text-shadow:0 1px 12p
   display:flex;flex-direction:column;align-items:center;gap:18px;text-align:center;color:var(--cream);
   transform:translateY(10px) scale(.985);transition:transform .7s var(--ease-out)}
 .dropveil.on .dv-frame{transform:none}
+/* one frame at a time: the hero's own box steps back while a song is over the page */
+body.dropping .frame,html.js body.dropping .frame[data-reveal].in{opacity:0;transition:opacity .5s var(--ease-out)}
 .dv-eyebrow{font-size:12px;font-weight:500;letter-spacing:.22em;text-transform:uppercase;opacity:.7}
 .dv-title{font-weight:300;font-size:clamp(44px,6vw,80px);line-height:.95;letter-spacing:-.045em}
 .dv-sub{font-size:15px;opacity:.78}
