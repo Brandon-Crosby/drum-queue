@@ -126,13 +126,15 @@ class Models:
     """Keeps the loaded separators between jobs, so only the first song pays the load time.
     Only touched from the single worker thread."""
 
-    def __init__(self, work_dir, helyx=None):
-        """helyx: (checkpoint, config.yaml, MSST repo dir) to use our model for the kit pieces."""
+    def __init__(self, work_dir, helyx=None, helyx2=None, take=''):
+        """helyx: (checkpoint, config.yaml, MSST repo dir) to use our model for the kit pieces.
+        helyx2 + take: best of both - the stems named in take ('kick=b,perc=b') from this second model."""
         self.work = Path(work_dir)
         self.work.mkdir(parents=True, exist_ok=True)
         self.mix = self.mix_key = None
         self.kit = self.kit_key = None
         self.helyx = helyx
+        self.helyx2, self.take = helyx2, take
         self.kit_names = HELYX_KIT if helyx else KIT
 
     def _make(self, overlap=4):
@@ -164,7 +166,10 @@ class Models:
     def get_kit(self, overlap):
         if self.helyx:
             if self.kit is None:
-                self.kit, self.kit_key = HelyxKit(*self.helyx), overlap
+                kit = HelyxKit(*self.helyx)
+                if self.helyx2:
+                    kit = ComboKit(kit, HelyxKit(*self.helyx2), self.take)
+                self.kit, self.kit_key = kit, overlap
             return self.kit
         if self.kit_key != overlap:
             self.kit = None
@@ -178,7 +183,7 @@ class Models:
         for f in self.work.iterdir():              # leftovers from a crashed job
             if f.is_file():
                 f.unlink()
-        if isinstance(sep, (HelyxKit, MsstMix)):
+        if isinstance(sep, (HelyxKit, ComboKit, MsstMix)):
             return sep.split(audio, self.work)
         out = {}
         for o in sep.separate(str(audio)):
@@ -249,14 +254,16 @@ class MsstMix:
 
 
 class HelyxKit:
-    """Our fine-tuned MDX23C, run with MSST's own loader and demix (the same code as eval/batch_eval.py)."""
+    """Our drum model (Helyx = MDX23C, Satyr / test-app = BS-RoFormer; MSST names the checkpoint file by
+    model type), run with MSST's own loader and demix (the same code as eval/batch_eval.py)."""
 
     def __init__(self, ckpt, config, msst_dir):
         import torch
         if str(msst_dir) not in sys.path:
             sys.path.insert(0, str(msst_dir))
         from utils.settings import get_model_from_config
-        model, cfg = get_model_from_config('mdx23c', str(config))
+        self.arch = 'bs_roformer' if 'bs_roformer' in Path(ckpt).name else 'mdx23c'
+        model, cfg = get_model_from_config(self.arch, str(config))
         sd = torch.load(str(ckpt), map_location='cpu', weights_only=False)
         for k in ('state_dict', 'model_state_dict', 'state'):
             if isinstance(sd, dict) and k in sd:
@@ -265,7 +272,8 @@ class HelyxKit:
         self.dev = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
         self.model, self.cfg = model.to(self.dev).eval(), cfg
 
-    def split(self, audio, work):
+    def demix(self, audio):
+        """-> ({stem: (channels, samples)}, sr), every stem the model has."""
         import numpy as np
         import soundfile as sf
         import torch
@@ -274,14 +282,41 @@ class HelyxKit:
         if x.shape[1] == 1:
             x = np.repeat(x, 2, 1)
         with torch.inference_mode():
-            res = demix(self.cfg, self.model, torch.tensor(x[:, :2].T), self.dev, 'mdx23c')
-        out = {}
-        for k in HELYX_KIT:
-            if k in res:
-                p = Path(work) / f'{k}.wav'
-                sf.write(str(p), np.asarray(res[k]).T, sr, subtype='PCM_24')
-                out[k] = p
-        return out
+            res = demix(self.cfg, self.model, torch.tensor(x[:, :2].T), self.dev, self.arch)
+        return {k: np.asarray(v) for k, v in res.items()}, sr
+
+    def split(self, audio, work):
+        res, sr = self.demix(audio)
+        return write_kit_stems(res, sr, work)
+
+
+class ComboKit:
+    """Best of both (kitcombo.py): two drum models, each kit stem from the one that does it best."""
+
+    def __init__(self, a, b, take):
+        import kitcombo
+        self.a, self.b, self.take = a, b, kitcombo.parse_take(take)
+
+    def split(self, audio, work):
+        import kitcombo
+        ra, sr = self.a.demix(audio)
+        rb, _ = self.b.demix(audio)
+        return write_kit_stems(kitcombo.combine(ra, rb, self.take), sr, work)
+
+
+def write_kit_stems(res, sr, work):
+    """A drum model's stems -> the site's kit (kick/snare/perc/hh WAVs): toms/cymbals fold into perc."""
+    import numpy as np
+    import soundfile as sf
+    import kitcombo
+    res = kitcombo.fold_perc(res)
+    out = {}
+    for k in HELYX_KIT:
+        if k in res:
+            p = Path(work) / f'{k}.wav'
+            sf.write(str(p), np.asarray(res[k]).T, sr, subtype='PCM_24')
+            out[k] = p
+    return out
 
 
 # ------------------------------------------------------------------ helpers

@@ -28,17 +28,25 @@ HELYX_RUN = 'runs/helyx-4'     # kit model: this run's last_mdx23c.ckpt on the d
 # Staging (a full test copy: own app, storage and job list; see web/DEPLOY.md "Staging"):
 #   DRUMSPLIT_STAGE=staging modal deploy web/backend/modal_app.py
 # and to try a new model there first:  DRUMSPLIT_HELYX=runs/helyx-6 (same command).
+# A checkpoint file works too (Satyr, test-app): DRUMSPLIT_HELYX=runs/test-app/model_bs_roformer_test_app.ckpt
+# Best of both (kitcombo.py): a second model and the stems taken from it, e.g.
+#   DRUMSPLIT_HELYX2=runs/satyr-5/model_bs_roformer_ep_18_sdr_5.5479.ckpt DRUMSPLIT_TAKE=kick=b,perc=b
 # Stage 1 the same way: DRUMSPLIT_MIX=bs_roformer_4stem (engine.MIX_MODELS; band-split, MIT) - A/B on staging first.
 # Both are baked into the containers' environment, so code running in the cloud resolves the same names.
 STAGE = os.environ.get('DRUMSPLIT_STAGE', '').strip()
 if STAGE not in ('', 'staging'):
     raise SystemExit(f"DRUMSPLIT_STAGE must be empty (live site) or 'staging', not {STAGE!r}")
 HELYX_RUN = os.environ.get('DRUMSPLIT_HELYX') or os.environ.get('HELYX_RUN') or HELYX_RUN
+HELYX2_RUN = os.environ.get('DRUMSPLIT_HELYX2') or os.environ.get('HELYX2_RUN') or ''
+KIT_TAKE = os.environ.get('DRUMSPLIT_TAKE') or os.environ.get('KIT_TAKE') or ''
+if HELYX2_RUN and not HELYX_RUN:
+    raise SystemExit('DRUMSPLIT_HELYX2 needs DRUMSPLIT_HELYX (model a)')
 MIX_MODEL = os.environ.get('DRUMSPLIT_MIX') or os.environ.get('MIX_MODEL') or MIX_MODEL
 # The team (?team= link) can pick stage 1 per upload; MIX_MODEL (first) is the default and the public's.
 MIX_CHOICES = [MIX_MODEL] + [m for m in ('htdemucs_ft', 'bs_roformer_4stem') if m != MIX_MODEL]
 MSST_COMMIT = '1d4b3c431b37de696b3795ed2018493aacba946f'   # same code that trained and graded Helyx
 HELYX_DIR = '/models/helyx'
+HELYX2_DIR = '/models/helyx2'
 # Tried in order; Modal uses whichever has capacity (a lone 'L4' can sit in a queue for minutes).
 # L4 ~$0.00022/s, A10 ~$0.00031/s (faster), T4 ~$0.00016/s (slower) - similar cost per song.
 # L40S / A100 cost ~3-5x per second but finish faster; they're only used when the cheap ones are
@@ -81,17 +89,30 @@ def _download_models():
     s.download_model_files(engine.DRUMSEP)
 
 
-def _copy_helyx():
-    """Image build: copy the chosen Helyx checkpoint + its config out of the training volume."""
+def _copy_one(run, dst):
+    """A run folder (its last_mdx23c.ckpt) or a checkpoint file, plus the config.yaml beside it. The file
+    keeps its name: engine.HelyxKit reads the model type (mdx23c / bs_roformer) from it."""
     import shutil
-    if not HELYX_RUN:
-        return
-    src = Path('/train') / HELYX_RUN
-    dst = Path(HELYX_DIR)
+    src = Path('/train') / run
+    ck = src if src.suffix == '.ckpt' else src / 'last_mdx23c.ckpt'
+    dst = Path(dst)
     dst.mkdir(parents=True, exist_ok=True)
-    shutil.copy(src / 'last_mdx23c.ckpt', dst / 'model.ckpt')
-    shutil.copy(src / 'config.yaml', dst / 'config.yaml')
-    print(f'Helyx from {src}: {(dst / "model.ckpt").stat().st_size / 1e6:.0f} MB')
+    shutil.copy(ck, dst / ck.name)
+    shutil.copy(ck.parent / 'config.yaml', dst / 'config.yaml')
+    print(f'drum model from {ck}: {(dst / ck.name).stat().st_size / 1e6:.0f} MB')
+
+
+def _copy_helyx():
+    """Image build: copy the chosen drum model(s) + config out of the training volume."""
+    if HELYX_RUN:
+        _copy_one(HELYX_RUN, HELYX_DIR)
+    if HELYX2_RUN:
+        _copy_one(HELYX2_RUN, HELYX2_DIR)
+
+
+def _kit_model(d):
+    """(checkpoint, config, MSST dir) of a model copied by _copy_one."""
+    return (str(next(Path(d).glob('*.ckpt'))), f'{d}/config.yaml', '/msst')
 
 
 # Names one-shots (Snare, Clap, Cowbell...) by the one-shot library they sound like. Built on the Mac
@@ -115,6 +136,7 @@ gpu_image = (
     .add_local_file(REPO / 'kitmatch' / 'soundid.py', '/root/kitmatch/soundid.py', copy=True)
     .add_local_file(REPO / 'kitmatch' / 'groove.py', '/root/kitmatch/groove.py', copy=True)
     .add_local_file(REPO / 'kitmatch' / 'junk.py', '/root/kitmatch/junk.py', copy=True)
+    .add_local_file(REPO / 'kitcombo.py', '/root/kitcombo.py', copy=True)
     .add_local_file(HERE / 'service.py', '/root/service.py', copy=True)
     .env({'MIX_MODEL': MIX_MODEL})                 # the build container re-reads MIX_MODEL from this
     .run_function(_download_models)
@@ -122,7 +144,7 @@ gpu_image = (
     .run_commands('git clone -q https://github.com/ZFTurbo/Music-Source-Separation-Training /msst && '
                   f'cd /msst && git checkout -q {MSST_COMMIT}')
     .uv_pip_install('ml_collections', 'omegaconf', 'pyyaml', 'tqdm')
-    .env({'HELYX_RUN': HELYX_RUN})                 # changing the run forces a fresh copy below
+    .env({'HELYX_RUN': HELYX_RUN, 'HELYX2_RUN': HELYX2_RUN, 'KIT_TAKE': KIT_TAKE})   # a change forces a fresh copy
     .run_function(_copy_helyx, volumes={'/train': train_vol})
 )
 if SOUNDID_REF.exists():
@@ -164,8 +186,9 @@ class Splitter:
     @modal.enter()
     def load(self):
         import engine
-        helyx = (f'{HELYX_DIR}/model.ckpt', f'{HELYX_DIR}/config.yaml', '/msst') if HELYX_RUN else None
-        self.models = engine.Models('/tmp/dq/work', helyx=helyx)
+        helyx = _kit_model(HELYX_DIR) if HELYX_RUN else None
+        helyx2 = _kit_model(HELYX2_DIR) if HELYX2_RUN else None
+        self.models = engine.Models('/tmp/dq/work', helyx=helyx, helyx2=helyx2, take=KIT_TAKE)
         for m in reversed(MIX_CHOICES):         # warm every stage-1 model (default last = current)
             self.models.get_mix(m)
         self.models.get_kit(4)
