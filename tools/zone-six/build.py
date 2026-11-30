@@ -32,7 +32,7 @@ def contract(root):
 
 def build(source, output, revision):
     assert re.fullmatch('[a-f0-9]{40}',revision), 'Invalid revision'
-    for name in ['engine.py','oneshots.py','kitmatch','web']:
+    for name in ['engine.py','kitcombo.py','oneshots.py','kitmatch','web']:
         p=source/name
         assert not p.is_symlink() and not any(x.is_symlink() for x in p.rglob('*')), 'Symlink in upstream source'
     baseline=json.loads((ROOT/'tools/zone-six/compatibility.json').read_text())
@@ -42,7 +42,7 @@ def build(source, output, revision):
     assert re.search(r"HELYX_RUN\s*=.*['\"]runs/helyx-4['\"]",modal), 'Helyx model changed'
     with tempfile.TemporaryDirectory() as td:
         stage=Path(td)/'source'; stage.mkdir()
-        for name in ['engine.py','oneshots.py','kitmatch','web']:
+        for name in ['engine.py','kitcombo.py','oneshots.py','kitmatch','web']:
             p=source/name
             if p.is_dir():shutil.copytree(p,stage/name,ignore=shutil.ignore_patterns('__pycache__','*.pyc','dist','.local_data'))
             else:shutil.copy2(p,stage/name)
