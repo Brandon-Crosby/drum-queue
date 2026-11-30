@@ -140,8 +140,13 @@ input.addEventListener('change', () => { const f = input.files[0]; input.value =
 // the browser in its own tab (the song plays, the site is gone). Only file drags count, not text or links.
 let dragDepth = 0;
 const fileDrag = e => [...((e.dataTransfer && e.dataTransfer.types) || [])].includes('Files');
-const endDrag = () => { dragDepth = 0; document.body.classList.remove('dragging'); };
-window.addEventListener('dragenter', e => { if (!fileDrag(e)) return; e.preventDefault(); dragDepth++; if (!busy) document.body.classList.add('dragging'); });
+const veil = document.createElement('div');
+veil.className = 'dropveil'; veil.setAttribute('aria-hidden', 'true');
+veil.innerHTML = '<div class="dv-frame"><span class="dv-eyebrow">DrumSplitter</span><span class="dv-title">Let it go</span>'
+  + '<span class="dv-drop"></span><span class="dv-sub">Drop anywhere to split the drums</span></div>';
+document.body.append(veil);
+const endDrag = () => { dragDepth = 0; veil.classList.remove('on'); };
+window.addEventListener('dragenter', e => { if (!fileDrag(e)) return; e.preventDefault(); dragDepth++; if (!busy) veil.classList.add('on'); });
 window.addEventListener('dragover', e => { if (!fileDrag(e)) return; e.preventDefault(); e.dataTransfer.dropEffect = busy ? 'none' : 'copy'; });
 window.addEventListener('dragleave', e => { if (!fileDrag(e)) return; if (--dragDepth <= 0) endDrag(); });
 window.addEventListener('drop', e => {
