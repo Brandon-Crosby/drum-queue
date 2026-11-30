@@ -136,6 +136,21 @@ document.querySelectorAll('#drop, [data-drop]').forEach(drop => {
   drop.addEventListener('drop', e => { const f = e.dataTransfer.files[0]; if (f) start(f); });
 });
 input.addEventListener('change', () => { const f = input.files[0]; input.value = ''; if (f) start(f); });
+// The whole page takes a dropped song: a file let go anywhere but a drop box would otherwise be opened by
+// the browser in its own tab (the song plays, the site is gone). Only file drags count, not text or links.
+let dragDepth = 0;
+const fileDrag = e => [...((e.dataTransfer && e.dataTransfer.types) || [])].includes('Files');
+const endDrag = () => { dragDepth = 0; document.body.classList.remove('dragging'); };
+window.addEventListener('dragenter', e => { if (!fileDrag(e)) return; e.preventDefault(); dragDepth++; if (!busy) document.body.classList.add('dragging'); });
+window.addEventListener('dragover', e => { if (!fileDrag(e)) return; e.preventDefault(); e.dataTransfer.dropEffect = busy ? 'none' : 'copy'; });
+window.addEventListener('dragleave', e => { if (!fileDrag(e)) return; if (--dragDepth <= 0) endDrag(); });
+window.addEventListener('drop', e => {
+  if (!fileDrag(e)) return;
+  e.preventDefault(); endDrag();
+  if (e.target.closest && e.target.closest('#drop, [data-drop]')) return;   // a drop box already took it
+  const f = e.dataTransfer.files[0];
+  if (f) { window.scrollTo({ top: 0, behavior: 'smooth' }); start(f); }
+});
 
 // The invisible check takes a second or two after page load / after each upload; wait for it.
 async function waitToken(ms = 12000) {
