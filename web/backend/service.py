@@ -67,6 +67,11 @@ class Settings:
         self.kit_choices = [k.strip() for k in os.environ.get('KIT_CHOICES', '').split(',') if k.strip()]
 
 
+# How a team split's setup reads in its download names (stage 1 + drum model).
+MIX_NAMES = {'htdemucs_ft': 'Demucs', 'bs_roformer_4stem': 'BS-RoFormer'}
+KIT_NAMES = {'helyx-10': 'Helyx-10', 'test-app': 'test-app', 'best-of-both': 'Best of both'}
+
+
 # ------------------------------------------------------------------ stores
 class MemoryStore:
     """Job records + counters for local runs. modal_app.py swaps in a modal.Dict-backed one."""
@@ -373,13 +378,29 @@ def create_app(root, store, submit, settings=None, refresh=lambda: None, cancel=
             raise HTTPException(404, 'File is gone (splits are kept for 24 hours).')
         return p
 
+    def song_label(j):
+        """The song's name for downloads. A team split also says how it was split ('4thquarter - Demucs +
+        Best of both'), so A/B downloads of one song never mix up; the public gets the plain name."""
+        song = Path(j.get('name') or 'song').stem
+        if not j.get('team'):
+            return song
+        setup = ' + '.join(x for x in (MIX_NAMES.get(j.get('mix'), j.get('mix')),
+                                       KIT_NAMES.get(j.get('kit'), j.get('kit'))) if x)
+        return f'{song} - {setup}' if setup else song
+
+    def dl_name(j, name):
+        """A kit file's download name: the kit maker prefixes it with the song ('song - Kick 1.wav'); a team
+        split gets its setup in there too."""
+        song = Path(j.get('name') or 'song').stem
+        rest = name[len(song) + 3:] if name.startswith(f'{song} - ') else name
+        return f'{song_label(j)} - {rest}'
+
     @app.get('/api/jobs/{jid}/files/{name}')
     def get_file(jid: str, name: str, dl: int = 0):
         j = job_or_404(jid)
         p = stem_file(jid, j, name)
-        song = Path(j.get('name') or 'song').stem
         return FileResponse(p, media_type='audio/wav',
-                            filename=f'{song} - {name}' if dl else None,
+                            filename=f'{song_label(j)} - {name}' if dl else None,
                             content_disposition_type='attachment' if dl else 'inline')
 
     def shot_file(jid, j, name):
@@ -407,12 +428,12 @@ def create_app(root, store, submit, settings=None, refresh=lambda: None, cancel=
     @app.get('/api/jobs/{jid}/groove')
     def get_groove(jid: str):
         j = job_or_404(jid)
-        return FileResponse(groove_file(jid, j), media_type='audio/midi', filename=j['groove'])
+        return FileResponse(groove_file(jid, j), media_type='audio/midi', filename=dl_name(j, j['groove']))
 
     @app.get('/api/jobs/{jid}/shots/{name}')
     def get_shot(jid: str, name: str, dl: int = 0):
         j = job_or_404(jid)
-        return FileResponse(shot_file(jid, j, name), media_type='audio/wav', filename=name if dl else None,
+        return FileResponse(shot_file(jid, j, name), media_type='audio/wav', filename=dl_name(j, name) if dl else None,
                             content_disposition_type='attachment' if dl else 'inline',
                             headers={'Cache-Control': 'private, max-age=86400'})
 
@@ -428,26 +449,26 @@ def create_app(root, store, submit, settings=None, refresh=lambda: None, cancel=
         j = job_or_404(jid)
         if j.get('status') != 'done':
             raise HTTPException(409, 'Not finished yet.')
-        song = Path(j.get('name') or 'song').stem
+        song = song_label(j)
         tmp = tempfile.NamedTemporaryFile(suffix='.zip', delete=False)
         tmp.close()
         with zipfile.ZipFile(tmp.name, 'w', zipfile.ZIP_STORED) as z:
             if shots:
                 for s in j.get('shots') or []:
-                    z.write(shot_file(jid, j, s['name']), f"{song} - one-shots/{s['name']}")
+                    z.write(shot_file(jid, j, s['name']), f"{song} - one-shots/{dl_name(j, s['name'])}")
                 if j.get('groove'):
-                    z.write(groove_file(jid, j), f"{song} - one-shots/{j['groove']}")
+                    z.write(groove_file(jid, j), f"{song} - one-shots/{dl_name(j, j['groove'])}")
                     full = groove_file(jid, j).with_name(j['groove'].replace('Groove.mid', 'Groove (full song).mid'))
                     if full.exists():
-                        z.write(full, f"{song} - one-shots/{full.name}")
+                        z.write(full, f"{song} - one-shots/{dl_name(j, full.name)}")
                 d = root / 'jobs' / jid / 'out' / j['out_dir'] / 'one-shots'
                 if d.is_dir():                   # bar-aligned loops cut from the stems (kitmatch write_loops)
                     for f in sorted(d.glob('* loop *bars).wav')):
-                        z.write(f, f"{song} - one-shots/Loops/{f.name}")
+                        z.write(f, f"{song} - one-shots/Loops/{dl_name(j, f.name)}")
             for s in ([] if shots else j['stems']):
                 if kit and s['group'] != 'kit':
                     continue
-                z.write(stem_file(jid, j, s['name']), f"{song}/{s['name']}")
+                z.write(stem_file(jid, j, s['name']), f"{song}/{song} - {s['name']}" if j.get('team') else f"{song}/{s['name']}")
         # FileResponse sends the file in large chunks with its size up front. (StreamingResponse over a
         # file object iterated it line by line - random tiny pieces of binary audio - so big zips
         # crawled until the server's time limit cut them off mid-file.)
