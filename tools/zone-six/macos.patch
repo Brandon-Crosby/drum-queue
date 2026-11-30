@@ -1,10 +1,10 @@
 diff --git a/engine.py b/engine.py
-index ed50213..e386db0 100644
+index 9303283..2bb6475 100644
 --- a/engine.py
 +++ b/engine.py
-@@ -95,26 +95,51 @@ def friendly_error(e):
-
-
+@@ -122,11 +122,29 @@ def friendly_error(e):
+ 
+ 
  # ------------------------------------------------------------- model cache
 +def torch_device(torch, preference='auto'):
 +    """Select a local compute backend; an explicit unavailable backend is an error.
@@ -27,19 +27,20 @@ index ed50213..e386db0 100644
  class Models:
      """Keeps the loaded separators between jobs, so only the first song pays the load time.
      Only touched from the single worker thread."""
-
--    def __init__(self, work_dir, helyx=None):
-+    def __init__(self, work_dir, helyx=None, device='auto', soundid_ref=None):
-         """helyx: (checkpoint, config.yaml, MSST repo dir) to use our model for the kit pieces."""
+ 
+-    def __init__(self, work_dir, helyx=None, helyx2=None, take=''):
++    def __init__(self, work_dir, helyx=None, helyx2=None, take='', device='auto', soundid_ref=None):
+         """helyx: (checkpoint, config.yaml, MSST repo dir) to use our model for the kit pieces.
+         helyx2 + take: best of both - the stems named in take ('kick=b,perc=b') from this second model."""
          self.work = Path(work_dir)
-         self.work.mkdir(parents=True, exist_ok=True)
-         self.mix = self.mix_key = None
+@@ -135,15 +153,22 @@ class Models:
          self.kit = self.kit_key = None
          self.helyx = helyx
+         self.helyx2, self.take = helyx2, take
 +        self.device = device
 +        self.soundid_ref = Path(soundid_ref) if soundid_ref else None
          self.kit_names = HELYX_KIT if helyx else KIT
-
+ 
      def _make(self, overlap=4):
          ensure_ffmpeg()
          from audio_separator.separator import Separator
@@ -53,29 +54,33 @@ index ed50213..e386db0 100644
 +            separator.torch_device = torch_device(torch, self.device)
 +            separator.torch_device_mps = separator.torch_device if self.device == 'mps' else None
 +        return separator
-
+ 
      def get_mix(self, key):
          if self.mix_key != key:
-@@ -127,7 +152,7 @@ class Models:
+@@ -166,9 +191,9 @@ class Models:
      def get_kit(self, overlap):
          if self.helyx:
              if self.kit is None:
--                self.kit, self.kit_key = HelyxKit(*self.helyx), overlap
-+                self.kit, self.kit_key = HelyxKit(*self.helyx, device=self.device), overlap
+-                kit = HelyxKit(*self.helyx)
++                kit = HelyxKit(*self.helyx, device=self.device)
+                 if self.helyx2:
+-                    kit = ComboKit(kit, HelyxKit(*self.helyx2), self.take)
++                    kit = ComboKit(kit, HelyxKit(*self.helyx2, device=self.device), self.take)
+                 self.kit, self.kit_key = kit, overlap
              return self.kit
          if self.kit_key != overlap:
-             self.kit = None
-@@ -157,18 +182,18 @@ class Models:
- class HelyxKit:
-     """Our fine-tuned MDX23C, run with MSST's own loader and demix (the same code as eval/batch_eval.py)."""
-
+@@ -257,19 +282,19 @@ class HelyxKit:
+     """Our drum model (Helyx = MDX23C, Satyr / test-app = BS-RoFormer; MSST names the checkpoint file by
+     model type), run with MSST's own loader and demix (the same code as eval/batch_eval.py)."""
+ 
 -    def __init__(self, ckpt, config, msst_dir):
 +    def __init__(self, ckpt, config, msst_dir, device='auto'):
          import torch
          if str(msst_dir) not in sys.path:
              sys.path.insert(0, str(msst_dir))
          from utils.settings import get_model_from_config
-         model, cfg = get_model_from_config('mdx23c', str(config))
+         self.arch = 'bs_roformer' if 'bs_roformer' in Path(ckpt).name else 'mdx23c'
+         model, cfg = get_model_from_config(self.arch, str(config))
 -        sd = torch.load(str(ckpt), map_location='cpu', weights_only=False)
 +        sd = torch.load(str(ckpt), map_location='cpu', weights_only=True, mmap=True)
          for k in ('state_dict', 'model_state_dict', 'state'):
@@ -85,9 +90,9 @@ index ed50213..e386db0 100644
 -        self.dev = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
 +        self.dev = torch_device(torch, device)
          self.model, self.cfg = model.to(self.dev).eval(), cfg
-
-     def split(self, audio, work):
-@@ -325,7 +350,7 @@ def process(job, out_root, models, stage, preview_fmt='wav', max_seconds=None):
+ 
+     def demix(self, audio):
+@@ -476,7 +501,7 @@ def process(job, out_root, models, stage, preview_fmt='wav', max_seconds=None):
                  sys.path.insert(0, kd)
              import clean
              made = clean.write_kit(out_dir, out_dir / 'one-shots', prefix=f'{song} - ', log=say,

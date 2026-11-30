@@ -4,6 +4,9 @@
   modal run eval/batch_eval.py --testset ~/DrumSplits/testset --only dembow
   modal run eval/batch_eval.py --ckpt /runs/trial/last_mdx23c.ckpt --label trial   # a model we trained
   modal run eval/batch_eval.py --ckpt /runs/satyr-2/<best>.ckpt --label satyr-2      # Satyr (bs_roformer)
+  modal run eval/batch_eval.py --ckpt /runs/test-app/model_bs_roformer_test_app.ckpt \
+      --ckpt2 /runs/satyr-5/model_bs_roformer_ep_18_sdr_5.5479.ckpt --take kick=b,perc=b --label best-of-both
+      # best of both (kitcombo.py): each stem from the model named in --take (a = --ckpt, b = --ckpt2)
 
 Satyr's 7 outputs are scored like Helyx's 5 so the boards compare: its toms + cymbals + perc count as Helyx's
 perc. Beats whose answer key has toms/cymbals split out (make_testset, Nov 27 2026) also get Satyr-only
@@ -65,7 +68,25 @@ image = (
     .uv_pip_install('ml_collections', 'omegaconf', 'pyyaml', 'tqdm')
     .add_local_file(HERE / 'score.py', '/root/score.py')
     .add_local_file(HERE / 'junk.py', '/root/junk.py')
+    .add_local_file(HERE.parent / 'kitcombo.py', '/root/kitcombo.py')
 )
+
+
+def _load_ours(ckpt):
+    """A checkpoint on the training volume -> (MSST model, config, arch). Its config.yaml sits beside it."""
+    import sys
+    import torch
+    sys.path.insert(0, '/msst')
+    from utils.settings import get_model_from_config
+    ck = Path('/train') / ckpt.lstrip('/')
+    arch = 'bs_roformer' if 'bs_roformer' in ck.name else 'mdx23c'    # MSST names ckpts by model type
+    model, cfg = get_model_from_config(arch, str(ck.parent / 'config.yaml'))
+    sd = torch.load(str(ck), map_location='cpu', weights_only=False)
+    for k in ('state_dict', 'model_state_dict', 'state'):
+        if isinstance(sd, dict) and k in sd:
+            sd = sd[k]
+    model.load_state_dict({k.replace('_orig_mod.', ''): v for k, v in sd.items()})
+    return model, cfg, arch
 
 
 @app.cls(image=image, gpu=['L4', 'A10', 'T4'], volumes={'/eval': vol, '/train': train_vol}, timeout=1800,
@@ -75,6 +96,8 @@ class Bench:
     ckpt: str = modal.parameter(default='')          # a checkpoint on the drumsplit-train volume, e.g. /runs/trial/x.ckpt
     chunk_s: int = modal.parameter(default=0)       # >0: run our model on windows of ~this many seconds
     stage1: str = modal.parameter(default='htdemucs_ft')   # full mix -> drum bus: a key of STAGE1
+    ckpt2: str = modal.parameter(default='')         # best of both: a second model (see kitcombo.py) ...
+    take: str = modal.parameter(default='')          # ... and the stems taken from it, e.g. 'kick=b,perc=b'
 
     @modal.enter()
     def load(self):
@@ -103,20 +126,9 @@ class Bench:
                              mdxc_params={'segment_size': 256, 'override_model_segment_size': False,
                                           'batch_size': 1, 'overlap': 4, 'pitch_shift': 0})
         self.kit.load_model(model_filename='MDX23C-DrumSep-aufr33-jarredou.ckpt')
-        self.ours = None
+        self.ours = self.ours2 = None
         if self.ckpt:                                   # our fine-tuned model replaces stage 2
-            import sys
-            import torch
-            sys.path.insert(0, '/msst')
-            from utils.settings import get_model_from_config
-            ck = Path('/train') / self.ckpt.lstrip('/')
-            self.arch = 'bs_roformer' if 'bs_roformer' in ck.name else 'mdx23c'    # MSST names ckpts by model type
-            model, cfg = get_model_from_config(self.arch, str(ck.parent / 'config.yaml'))
-            sd = torch.load(str(ck), map_location='cpu', weights_only=False)
-            for k in ('state_dict', 'model_state_dict', 'state'):
-                if isinstance(sd, dict) and k in sd:
-                    sd = sd[k]
-            model.load_state_dict({k.replace('_orig_mod.', ''): v for k, v in sd.items()})
+            model, cfg, self.arch = _load_ours(self.ckpt)
             if self.chunk_s and self.chunk_s > 0 and self.arch == 'mdx23c':      # longer context per window, same model (convolutional in time)
                 hop = cfg.audio.hop_length
                 dim_t = max(32, int(round(self.chunk_s * cfg.audio.sample_rate / hop / 32)) * 32)   # 5 halvings: multiple of 32
@@ -126,6 +138,13 @@ class Bench:
                     cfg.inference.dim_t = dim_t
                 print(f'chunk: {cfg.audio.chunk_size} samples ({cfg.audio.chunk_size / cfg.audio.sample_rate:.2f} s), dim_t {dim_t}')
             self.ours = (model.to('cuda').eval(), cfg)
+        if self.ckpt2:                                  # best of both: stems from a second model
+            import sys
+            sys.path.insert(0, '/root')
+            import kitcombo
+            self.take_map = kitcombo.parse_take(self.take)
+            m2, c2, a2 = _load_ours(self.ckpt2)
+            self.ours2 = (m2.to('cuda').eval(), c2, a2)
 
     @modal.method()
     def run(self, beat: str, listen=False):
@@ -214,6 +233,11 @@ class Bench:
             x, sr = sf.read(str(W / 'drums.wav'), dtype='float32', always_2d=True)
             with torch.inference_mode():
                 res = demix(cfg, model, torch.tensor(x.T), torch.device('cuda'), self.arch)
+                if self.ours2:
+                    import kitcombo
+                    m2, c2, a2 = self.ours2
+                    res = kitcombo.combine(res, demix(c2, m2, torch.tensor(x.T), torch.device('cuda'), a2),
+                                           self.take_map)
             if 'cymbals' in res:                         # Satyr: score its own toms/cymbals, then fold like Helyx
                 for k in ('toms', 'cymbals'):
                     if k in split6:
@@ -222,8 +246,8 @@ class Bench:
                         m = min(len(t6), len(e6))
                         if np.abs(t6[:m]).max() > 1e-4:
                             sdr6[k] = round(float(10 * np.log10((t6[:m] ** 2).sum() / (((t6[:m] - e6[:m]) ** 2).sum() + 1e-12) + 1e-12)), 2)
-                res = dict(res)
-                res['perc'] = res.pop('perc', 0) + res.pop('toms') + res.pop('cymbals')   # 5-stem drum models have no perc
+                import kitcombo
+                res = kitcombo.fold_perc(res)            # 5-stem drum models have no perc
             names = {'perc': 'toms'}                     # score.py's kit names; perc sits where toms were
             for k, v in res.items():
                 sf.write(str(est / f"{names.get(k, k)}.wav"), v.T, sr, subtype='FLOAT')
@@ -352,7 +376,7 @@ def board(results):
 
 @app.local_entrypoint()
 def main(testset: str = '~/DrumSplits/testset', only: str = '', label: str = 'current', ckpt: str = '', mix: str = 'mix',
-         listen: str = '', chunk: int = 0, stage1: str = 'htdemucs_ft'):
+         listen: str = '', chunk: int = 0, stage1: str = 'htdemucs_ft', ckpt2: str = '', take: str = ''):
     """--listen "beat name" also saves the model's actual separated audio (not just scores) for that one
     beat to the eval volume, so you can download and listen to it: modal volume get drumsplit-eval
     /listen/<beat> ~/Desktop/listen. --listen all saves every beat, under /listen/<label>/."""
@@ -396,7 +420,14 @@ def main(testset: str = '~/DrumSplits/testset', only: str = '', label: str = 'cu
             for b in beats:
                 if (root / b / 'mix_master.flac').exists():
                     up.put_file(str(root / b / 'mix_master.flac'), f'/testset/{b}/mix_master.flac')
-    results = list(Bench(ckpt=ckpt, source=mix, chunk_s=chunk, stage1=stage1).run.starmap(args, return_exceptions=True))
+    if ckpt2:
+        sys.path.insert(0, str(HERE.parent))
+        import kitcombo
+        kitcombo.parse_take(take)                 # a typo fails here, before any GPU time
+        if not ckpt:
+            raise SystemExit('--ckpt2 needs --ckpt (model a)')
+        print(f'Best of both: model a {ckpt}, model b {ckpt2}, from b: {take or "(nothing)"}')
+    results = list(Bench(ckpt=ckpt, source=mix, chunk_s=chunk, stage1=stage1, ckpt2=ckpt2, take=take).run.starmap(args, return_exceptions=True))
     results = [r if isinstance(r, dict) else {'beat': b, 'error': repr(r)} for b, r in zip(beats, results)]
     print('\n' + board(results))
     sys.path.insert(0, str(HERE))
