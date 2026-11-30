@@ -47,6 +47,33 @@ MIX_CHOICES = [MIX_MODEL] + [m for m in ('htdemucs_ft', 'bs_roformer_4stem') if 
 MSST_COMMIT = '1d4b3c431b37de696b3795ed2018493aacba946f'   # same code that trained and graded Helyx
 HELYX_DIR = '/models/helyx'
 HELYX2_DIR = '/models/helyx2'
+# Drum models (stage 2) the TEAM can pick per upload, to A/B them on real songs: name -> (model a, model b,
+# stems taken from b; see kitcombo.py). The public always gets the site's own model above (HELYX_RUN ...),
+# which is listed first under its run name. Each is baked into the image; one is loaded the first time a
+# team upload asks for it. Turn the picker off with DRUMSPLIT_TEAM_KITS='' (or list some names).
+KIT_OPTIONS = {
+    'helyx-10': ('runs/helyx-10', '', ''),
+    'test-app': ('runs/test-app/model_bs_roformer_test_app.ckpt', '', ''),
+    'best-of-both': ('runs/test-app/model_bs_roformer_test_app.ckpt',
+                     'runs/satyr-5/model_bs_roformer_ep_18_sdr_5.5479.ckpt', 'kick=b,perc=b'),
+}
+KITS_DIR = '/models/kits'
+
+
+def _kit_name(a, b, take):
+    """The site model's name for the picker: the KIT_OPTIONS entry it matches, else its run folder."""
+    for name, opt in KIT_OPTIONS.items():
+        if opt == (a, b or '', take or ''):
+            return name
+    run = lambda r: Path(r).parent.name if r.endswith('.ckpt') else Path(r).name   # noqa: E731
+    return run(a) + (f'+{run(b)}' if b else '')
+
+
+SITE_KIT = _kit_name(HELYX_RUN, HELYX2_RUN, KIT_TAKE) if HELYX_RUN else ''
+_team = os.environ.get('DRUMSPLIT_TEAM_KITS')
+TEAM_KITS = [k for k in (KIT_OPTIONS if _team is None else [x.strip() for x in _team.split(',') if x.strip()])
+             if k in KIT_OPTIONS and k != SITE_KIT] if SITE_KIT else []
+KIT_CHOICES = [SITE_KIT] + TEAM_KITS if TEAM_KITS else []
 # Tried in order; Modal uses whichever has capacity (a lone 'L4' can sit in a queue for minutes).
 # L4 ~$0.00022/s, A10 ~$0.00031/s (faster), T4 ~$0.00016/s (slower) - similar cost per song.
 # L40S / A100 cost ~3-5x per second but finish faster; they're only used when the cheap ones are
@@ -62,6 +89,7 @@ if STAGE:                      # testing shares the Modal budget with the live s
     PUBLIC_ENV.update(LIMIT_PER_IP='15', DAILY_CAP='15')
 PUBLIC_ENV['DRUMSPLIT_STAGE'] = STAGE
 PUBLIC_ENV['MIX_CHOICES'] = ','.join(MIX_CHOICES)
+PUBLIC_ENV['KIT_CHOICES'] = ','.join(KIT_CHOICES)
 SUFFIX = f'-{STAGE}' if STAGE else ''
 # --------------------------------------------------------------------------
 
@@ -103,11 +131,20 @@ def _copy_one(run, dst):
 
 
 def _copy_helyx():
-    """Image build: copy the chosen drum model(s) + config out of the training volume."""
+    """Image build: copy the chosen drum model(s) + config out of the training volume, and every model the
+    team can pick (one copy per checkpoint, shared by the options that use it)."""
     if HELYX_RUN:
         _copy_one(HELYX_RUN, HELYX_DIR)
     if HELYX2_RUN:
         _copy_one(HELYX2_RUN, HELYX2_DIR)
+    for name in TEAM_KITS:
+        for run in KIT_OPTIONS[name][:2]:
+            if run and not Path(_kit_dir(run)).exists():
+                _copy_one(run, _kit_dir(run))
+
+
+def _kit_dir(run):
+    return f"{KITS_DIR}/{run.replace('/', '__')}"
 
 
 def _kit_model(d):
@@ -144,7 +181,8 @@ gpu_image = (
     .run_commands('git clone -q https://github.com/ZFTurbo/Music-Source-Separation-Training /msst && '
                   f'cd /msst && git checkout -q {MSST_COMMIT}')
     .uv_pip_install('ml_collections', 'omegaconf', 'pyyaml', 'tqdm')
-    .env({'HELYX_RUN': HELYX_RUN, 'HELYX2_RUN': HELYX2_RUN, 'KIT_TAKE': KIT_TAKE})   # a change forces a fresh copy
+    .env({'HELYX_RUN': HELYX_RUN, 'HELYX2_RUN': HELYX2_RUN, 'KIT_TAKE': KIT_TAKE,   # a change forces a fresh copy
+          'DRUMSPLIT_TEAM_KITS': ','.join(TEAM_KITS)})
     .run_function(_copy_helyx, volumes={'/train': train_vol})
 )
 if SOUNDID_REF.exists():
@@ -192,13 +230,29 @@ class Splitter:
         for m in reversed(MIX_CHOICES):         # warm every stage-1 model (default last = current)
             self.models.get_mix(m)
         self.models.get_kit(4)
+        self.team_models = {}                   # drum models the team picked, loaded on first use
+
+    def _models_for(self, kit):
+        """engine.Models for a team-picked drum model; the site's own for anything else. They share the
+        stage-1 models already loaded (engine.Models keeps those in _mixes)."""
+        import engine
+        if not kit or kit == SITE_KIT or kit not in TEAM_KITS:
+            return self.models
+        if kit not in self.team_models:
+            a, b, take = KIT_OPTIONS[kit]
+            m = engine.Models('/tmp/dq/work', helyx=_kit_model(_kit_dir(a)),
+                              helyx2=_kit_model(_kit_dir(b)) if b else None, take=take)
+            m.__dict__['_mixes'] = self.models.__dict__.setdefault('_mixes', {})
+            self.team_models[kit] = m
+        return self.team_models[kit]
 
     @modal.method()
     def split(self, jid: str):
         import service
         vol.reload()
         try:
-            service.run_job(jid, '/data', DictStore(kv), self.models, MIX_MODEL, MAX_MINUTES * 60,
+            kit = (DictStore(kv).get(f'job:{jid}') or {}).get('kit')     # a team upload may pick the drum model
+            service.run_job(jid, '/data', DictStore(kv), self._models_for(kit), MIX_MODEL, MAX_MINUTES * 60,
                             publish=vol.commit)
         finally:
             vol.commit()

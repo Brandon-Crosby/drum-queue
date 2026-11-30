@@ -62,6 +62,9 @@ class Settings:
         # Stage-1 models the team can pick per upload (engine.MIX_MODELS keys); the first is the default
         # and the only one the public gets.
         self.mix_choices = [m.strip() for m in os.environ.get('MIX_CHOICES', 'htdemucs_ft').split(',') if m.strip()]
+        # Stage-2 drum models (kick/snare/perc/hh) the team can pick per upload, by name (modal_app.KIT_OPTIONS);
+        # the first is the site's own and the only one the public gets. Empty = no picker.
+        self.kit_choices = [k.strip() for k in os.environ.get('KIT_CHOICES', '').split(',') if k.strip()]
 
 
 # ------------------------------------------------------------------ stores
@@ -236,8 +239,9 @@ def create_app(root, store, submit, settings=None, refresh=lambda: None, cancel=
         keep = {k: j.get(k) for k in ('status', 'stage', 'error', 'name', 'bpm', 'duration', 'note',
                                        'created', 'started', 'finished', 'eta_wait', 'eta_run', 'log')}
         keep['id'] = jid
-        if j.get('team'):                           # which stage 1 split it, for the team's A/B
+        if j.get('team'):                           # which stage 1 / drum model split it, for the team's A/B
             keep['mix'] = j.get('mix')
+            keep['kit'] = j.get('kit')
         keep['stems'] = [{k: s[k] for k in ('name', 'preview', 'stem', 'label', 'group', 'quiet')}
                          for s in j.get('stems') or []]
         keep['shots'] = [{k: s.get(k) for k in ('name', 'label', 'piece', 'seconds', 'count')}
@@ -253,7 +257,7 @@ def create_app(root, store, submit, settings=None, refresh=lambda: None, cancel=
 
     @app.get('/api/mixes')
     def mixes():
-        return {'choices': S.mix_choices}
+        return {'choices': S.mix_choices, 'kits': S.kit_choices}
 
     @app.get('/api/limits')
     def limits(request: Request):
@@ -264,7 +268,7 @@ def create_app(root, store, submit, settings=None, refresh=lambda: None, cancel=
 
     @app.post('/api/jobs')
     def create_job(request: Request, file: UploadFile = File(...), token: str = Form(''), team: str = Form(''),
-                   mix: str = Form('')):
+                   mix: str = Form(''), kit: str = Form('')):
         # Plain def (not async): FastAPI runs it in a worker thread, so the blocking job-store and
         # Modal calls below never stall other visitors' requests.
         name = re.sub(r'[\x00-\x1f/\\]', '_', Path(file.filename or 'song').name)
@@ -320,8 +324,11 @@ def create_app(root, store, submit, settings=None, refresh=lambda: None, cancel=
              countries={country or '??': 1}, regions={loc: 1})
         # stage 1: the team may pick any offered model (Demucs vs BS-RoFormer A/B); everyone else gets the default
         mix_model = mix if is_team and mix in S.mix_choices else S.mix_choices[0]
+        # stage 2 the same way: the team may pick any offered drum model; '' = the site's own
+        kit_model = kit if is_team and kit in S.kit_choices else (S.kit_choices[0] if S.kit_choices else '')
         update_job(store, jid, status='queued', stage='Waiting for a GPU', name=name, created=time.time(),
-                   stems=[], error='', day=today(), vkey=vkey, team=is_team, mix=mix_model, **eta_fields(secs))
+                   stems=[], error='', day=today(), vkey=vkey, team=is_team, mix=mix_model, kit=kit_model,
+                   **eta_fields(secs))
         call = submit(jid)
         if call:
             update_job(store, jid, call=call)
