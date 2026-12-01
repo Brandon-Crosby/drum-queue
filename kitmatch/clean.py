@@ -644,6 +644,7 @@ def write_kit(split_dir, out_dir, prefix='', min_hits=4, log=lambda line: None, 
     namer = _namer(ref, log)
     pool = None                                    # snare + perc stems, loaded when a snare needs a real hit
     sp_all = None                                  # every snare/perc hit start, for ring_out
+    hh_x = None                                    # the hats stem, loaded when a noisy hat needs a real hit
     out, parts = [], []
     for role in ('kick', 'sp', 'hh'):
         mine = sorted([s for s in ks if GROUP.get(s['role']) == role and s['hits'] >= min_hits],
@@ -686,6 +687,25 @@ def write_kit(split_dir, out_dir, prefix='', min_hits=4, log=lambda line: None, 
                     hit, _ = typical_hit(pool, align(pool, on, ref), nxt, len(seg))
                     if hit is not None:
                         seg = hit
+            if role == 'hh' and s.get('onsets') is not None and len(s['onsets']) >= 4 and 'hh' in have:
+                # A shaker (or guira, tambourine) is random grains: averaging its hits cancels the grains and
+                # leaves the click, so the one-shot sounds like a closed hat (4th quarter, Nov 2026). When the
+                # average keeps little of a hit's sound, use one real, typical hit instead. Sampled hats
+                # (the same sample every time) average to themselves and stay averaged.
+                if hh_x is None:
+                    hh_x = H.load(have['hh'])
+                on = np.sort(np.asarray(s['onsets']))
+                on = on[on + len(seg) <= len(hh_x)]
+                if len(on) >= 4:
+                    ref = hh_x[on[int(np.argmax([np.abs(hh_x[i:i + int(0.03 * SR)]).max() for i in on]))]:][:int(0.04 * SR)]
+                    on = align(hh_x, on, ref)
+                    kept = averaged_keeps(hh_x, on, min(len(seg), int(0.06 * SR)))
+                    if kept < NOISY_HAT:
+                        hit, _ = typical_hit(hh_x, on, np.append(on[1:], len(hh_x)), len(seg))
+                        if hit is not None:
+                            seg = hit
+                            log(f'{name}: shaker-like (the average keeps {100 * kept:.0f}% of a hit), '
+                                f'one real hit instead')
             if role == 'sp' and s.get('onsets') is not None:
                 if pool is None:
                     xs = [H.load(have[r]) for r in ('snare', 'perc') if r in have]
@@ -802,32 +822,33 @@ def write_loops(out_dir, prefix, stems, mid, role_of, bpm, start, log, bars=4, m
         xs = [stems[r] for r in LOOP_STEMS[role] if stems.get(r) is not None]
         if not ps or not xs:
             continue
-        _, first, got = groove.loop(ps, bpm, max_bars=nbars)
-        n_hits = sum(int(((p['times'] >= (first - 1) * bar) & (p['times'] < (first - 1 + nbars) * bar)).sum()) for p in ps)
-        if n_hits < min_per_bar * nbars:
-            continue
-        n = min(len(x) for x in xs)
-        x = sum(xx[:n] for xx in xs)
-        a = int(round((start + (first - 1) * bar) * SR))
-        b = a + int(round(nbars * bar * SR))
-        if a < 0 or b > n:
-            continue
-        seg = x[a:b].copy()
-        pk = np.abs(seg).max()
-        if pk < 1e-4:
-            continue
-        if role in CLEAN_LOOPS:
-            seg, cut = clean_loop(seg, role)
-            if cut >= 1:
-                log(f'{name} loop: hiss between hits turned down {cut:.0f} dB')
-        fd = int(0.002 * SR)
-        ramp = np.linspace(0, 1, fd)
-        seg[:fd] *= ramp[:, None] if seg.ndim == 2 else ramp
-        seg[-fd:] *= ramp[::-1][:, None] if seg.ndim == 2 else ramp[::-1]
-        seg *= 10 ** (-1 / 20) / pk
-        f = Path(out_dir) / f'{prefix}{name} loop {bpm_label(bpm)} BPM ({nbars} bars).wav'   # tempo in the name: drag-and-drop ready
-        sf.write(f, seg, SR, subtype='PCM_24')
-        out.append(f)
+        for k, (first, _) in enumerate(groove.loops(ps, bpm, max_bars=nbars)):   # main groove, then any other
+            n_hits = sum(int(((p['times'] >= (first - 1) * bar) & (p['times'] < (first - 1 + nbars) * bar)).sum()) for p in ps)
+            if n_hits < min_per_bar * nbars:
+                continue
+            n = min(len(x) for x in xs)
+            x = sum(xx[:n] for xx in xs)
+            a = int(round((start + (first - 1) * bar) * SR))
+            b = a + int(round(nbars * bar * SR))
+            if a < 0 or b > n:
+                continue
+            seg = x[a:b].copy()
+            pk = np.abs(seg).max()
+            if pk < 1e-4:
+                continue
+            if role in CLEAN_LOOPS:
+                seg, cut = clean_loop(seg, role)
+                if cut >= 1:
+                    log(f'{name} loop: hiss between hits turned down {cut:.0f} dB')
+            fd = int(0.002 * SR)
+            ramp = np.linspace(0, 1, fd)
+            seg[:fd] *= ramp[:, None] if seg.ndim == 2 else ramp
+            seg[-fd:] *= ramp[::-1][:, None] if seg.ndim == 2 else ramp[::-1]
+            seg *= 10 ** (-1 / 20) / pk
+            nm = name if k == 0 else f'{name} {k + 1}'          # 'Hats loop', then 'Hats 2 loop' (engine.py reads both)
+            f = Path(out_dir) / f'{prefix}{nm} loop {bpm_label(bpm)} BPM ({nbars} bars).wav'   # tempo in the name: drag-and-drop ready
+            sf.write(f, seg, SR, subtype='PCM_24')
+            out.append(f)
     if out:
         log(f'loops: {", ".join(f.name[len(prefix):] for f in out)}')
     return out
@@ -1106,6 +1127,24 @@ def _sustain_db(x, on, nxt):
         a0 = np.sqrt(np.mean(L[i:i + int(0.04 * SR)] ** 2)) + 1e-9
         out.append(20 * np.log10(np.sqrt(np.mean(L[i + int(0.15 * SR):e] ** 2)) / a0 + 1e-9))
     return np.array(out)
+
+
+NOISY_HAT = 0.15   # averaged_keeps under this = random grains (shaker/guira), not one repeated sample.
+                   # Nov 2026, whole hats stems: sampled trap hats 0.27-0.47; 4th quarter, KUIKI, bbq mix and
+                   # Boriqua Anthem (shakers / live) 0.04-0.08.
+
+
+def averaged_keeps(x, on, n, most=150):
+    """How much of a hit survives averaging (0-1): the energy of the mean of the hits' first `n` samples,
+    each scaled to unit energy. Near 1 = the same sample each time; near 1/hits = noise with no shared shape.
+    Uses the `most` loudest hits."""
+    segs = [_mono(x[o:o + n]) for o in on if o >= 0 and o + n <= len(x)]
+    if len(segs) < 3:
+        return 1.0
+    S = np.array(segs, np.float64)
+    S = S[np.argsort(-(S ** 2).sum(1))][:most]
+    S /= np.sqrt((S ** 2).sum(1, keepdims=True)) + 1e-12
+    return float((S.mean(0) ** 2).sum())
 
 
 def typical_hit(x, on, nxt, length, gap=15.0):
