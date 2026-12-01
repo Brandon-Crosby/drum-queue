@@ -7,6 +7,7 @@
   modal run eval/batch_eval.py --ckpt /runs/test-app/model_bs_roformer_test_app.ckpt \
       --ckpt2 /runs/satyr-5/model_bs_roformer_ep_18_sdr_5.5479.ckpt --take kick=b,perc=b --label best-of-both
       # best of both (kitcombo.py): each stem from the model named in --take (a = --ckpt, b = --ckpt2)
+  ... --tta    # same, each model run 3 times and averaged (less residue, ~3x the stage-2 GPU time)
 
 Satyr's 7 outputs are scored like Helyx's 5 so the boards compare: its toms + cymbals + perc count as Helyx's
 perc. Beats whose answer key has toms/cymbals split out (make_testset, Nov 27 2026) also get Satyr-only
@@ -98,6 +99,8 @@ class Bench:
     stage1: str = modal.parameter(default='htdemucs_ft')   # full mix -> drum bus: a key of STAGE1
     ckpt2: str = modal.parameter(default='')         # best of both: a second model (see kitcombo.py) ...
     take: str = modal.parameter(default='')          # ... and the stems taken from it, e.g. 'kick=b,perc=b'
+    tta: int = modal.parameter(default=0)            # 1: average 3 passes of our model(s) (as is, left/right
+                                                     # swapped, polarity flipped): less residue, ~3x stage-2 GPU
 
     @modal.enter()
     def load(self):
@@ -231,13 +234,18 @@ class Bench:
             from utils.model_utils import demix
             model, cfg = self.ours
             x, sr = sf.read(str(W / 'drums.wav'), dtype='float32', always_2d=True)
+            def sep(c, m, a):                            # one model's stems (TTA: 3 passes averaged)
+                r = demix(c, m, torch.tensor(x.T), torch.device('cuda'), a)
+                if self.tta:
+                    from utils.model_utils import apply_tta
+                    r = apply_tta(c, m, np.ascontiguousarray(x.T), r, torch.device('cuda'), a)
+                return r
             with torch.inference_mode():
-                res = demix(cfg, model, torch.tensor(x.T), torch.device('cuda'), self.arch)
+                res = sep(cfg, model, self.arch)
                 if self.ours2:
                     import kitcombo
                     m2, c2, a2 = self.ours2
-                    res = kitcombo.combine(res, demix(c2, m2, torch.tensor(x.T), torch.device('cuda'), a2),
-                                           self.take_map)
+                    res = kitcombo.combine(res, sep(c2, m2, a2), self.take_map)
             if 'cymbals' in res:                         # Satyr: score its own toms/cymbals, then fold like Helyx
                 for k in ('toms', 'cymbals'):
                     if k in split6:
@@ -297,7 +305,7 @@ class Bench:
                 t_, srt = sf.read(str(tf), dtype='float32')
                 p_ = sf.read(str(pf), dtype='float32')[0] if pf.exists() else None
                 route[piece] = routing(t_, srt, outs_, partner=p_)
-        out = {'beat': beat, 'split': want, 'stage1': self.stage1, 'bus': bus, 'gpu_s': round(gpu_s), 'sdr': s.get('sdr', {}), 'leakage': s.get('leakage', {}),
+        out = {'beat': beat, 'split': want, 'stage1': self.stage1, 'tta': bool(self.tta), 'bus': bus, 'gpu_s': round(gpu_s), 'sdr': s.get('sdr', {}), 'leakage': s.get('leakage', {}),
                'hits': s.get('hits', {}), 'junk': junk, 'routing': route}
         if sdr6:
             out['sdr6'] = sdr6
@@ -376,7 +384,7 @@ def board(results):
 
 @app.local_entrypoint()
 def main(testset: str = '~/DrumSplits/testset', only: str = '', label: str = 'current', ckpt: str = '', mix: str = 'mix',
-         listen: str = '', chunk: int = 0, stage1: str = 'htdemucs_ft', ckpt2: str = '', take: str = ''):
+         listen: str = '', chunk: int = 0, stage1: str = 'htdemucs_ft', ckpt2: str = '', take: str = '', tta: bool = False):
     """--listen "beat name" also saves the model's actual separated audio (not just scores) for that one
     beat to the eval volume, so you can download and listen to it: modal volume get drumsplit-eval
     /listen/<beat> ~/Desktop/listen. --listen all saves every beat, under /listen/<label>/."""
@@ -427,7 +435,7 @@ def main(testset: str = '~/DrumSplits/testset', only: str = '', label: str = 'cu
         if not ckpt:
             raise SystemExit('--ckpt2 needs --ckpt (model a)')
         print(f'Best of both: model a {ckpt}, model b {ckpt2}, from b: {take or "(nothing)"}')
-    results = list(Bench(ckpt=ckpt, source=mix, chunk_s=chunk, stage1=stage1, ckpt2=ckpt2, take=take).run.starmap(args, return_exceptions=True))
+    results = list(Bench(ckpt=ckpt, source=mix, chunk_s=chunk, stage1=stage1, ckpt2=ckpt2, take=take, tta=int(tta)).run.starmap(args, return_exceptions=True))
     results = [r if isinstance(r, dict) else {'beat': b, 'error': repr(r)} for b, r in zip(beats, results)]
     print('\n' + board(results))
     sys.path.insert(0, str(HERE))
