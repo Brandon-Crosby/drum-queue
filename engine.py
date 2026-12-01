@@ -488,7 +488,7 @@ def process(job, out_root, models, stage, preview_fmt='wav', max_seconds=None):
         if (out_dir / 'one-shots').exists() else None
     loops = []                                 # bar-aligned loops (kitmatch write_loops), previewed on the page
     for f in sorted((out_dir / 'one-shots').glob('* loop *bars).wav')) if (out_dir / 'one-shots').exists() else []:
-        m = re.search(r'(Kick|Snare-Perc|Hats|[^-]+?) loop (?:([\d.]+) BPM )?\((\d+) bars?\)\.wav$', f.name)  # kitmatch LOOP_NAME
+        m = re.search(r'((?:Kick|Snare-Perc|Hats)(?: \d+)?|[^-]+?) loop (?:([\d.]+) BPM )?\((\d+) bars?\)\.wav$', f.name)  # kitmatch LOOP_NAME (+ ' 2': a second groove)
         if m:
             loops.append(dict(name=f.name, label=m.group(1).strip() + ' loop', bars=int(m.group(3)),
                               bpm=float(m.group(2)) if m.group(2) else None))

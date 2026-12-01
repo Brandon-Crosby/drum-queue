@@ -156,6 +156,65 @@ def loop(parts, bpm, max_bars=8):
     return [p for p in out if len(p['times'])], best + 1, bars
 
 
+def loops(parts, bpm, max_bars=4, n=2, same=0.85):
+    """Every distinct groove of the song worth a loop, main one first: [(first bar number, bars)].
+
+    The main groove is loop()'s pick. A song can also have a second groove that repeats (4th quarter, Nov
+    2026: the shaker rolls every 16th from 0:16, then plays 2 hits a beat for the rest of the song; the
+    single loop was the 2-hit one and the producer heard the roll as "the" groove). A later groove is a
+    `max_bars` window, starting on a 4-bar boundary, whose bars (1) don't look like any groove already
+    kept (pattern similarity under `same`), (2) look like each other (it repeats: not a fill or an intro
+    build) and (3) all have hits. parts must already be aligned (bar 1 at t=0)."""
+    step = 60 / bpm / 4
+    bar = 16 * step
+    tl = [np.asarray(p['times']) for p in parts if len(p['times'])]
+    if not tl:
+        return []
+    nb = int(max(t.max() for t in tl) / bar) + 1
+    _, first, bars = loop(parts, bpm, max_bars=max_bars)
+    out = [(first, bars)]
+    if nb < 2 * max_bars:
+        return out
+    # Every sound of the piece together (a loop is the whole stem): which hits move between 'Hat 1' and
+    # 'Hat 2' from bar to bar doesn't change the groove (4th quarter: per-sound bars matched ~0.75, combined
+    # the roll's bars match 0.95-1.00 and the other groove 0.67-0.78).
+    V = np.zeros((nb, 16))
+    for p in parts:
+        st = np.round(np.asarray(p['times']) / step).astype(int)
+        st = st[(st >= 0) & (st < nb * 16)]
+        V[st // 16, st % 16] = 1
+    has = V.sum(1) > 0
+    U = V / (np.linalg.norm(V, axis=1, keepdims=True) + 1e-9)
+
+    def pattern(b0, k):
+        P = U[b0:b0 + k].mean(0)
+        return P / (np.linalg.norm(P) + 1e-9)
+
+    kept = [pattern(first - 1, bars)]
+    while len(out) < n:
+        best, best_s = None, -1.0
+        for b in range(0, nb - max_bars + 1, 4):
+            w = range(b, b + max_bars)
+            if not all(has[i] for i in w):
+                continue
+            if any(U[i] @ P >= same for i in w for P in kept):
+                continue
+            Uw = U[b:b + max_bars]
+            self_sim = (Uw @ Uw.T)[np.triu_indices(max_bars, 1)].mean()
+            if self_sim < same:
+                continue
+            # prefer the groove that plays longest: how many bars of the song look like this window
+            P = pattern(b, max_bars)
+            sc = int(((U @ P) >= same)[has].sum()) + self_sim
+            if sc > best_s:
+                best, best_s = b, sc
+        if best is None:
+            break
+        out.append((best + 1, max_bars))
+        kept.append(pattern(best, max_bars))
+    return out
+
+
 def write(path, parts, bpm, title=''):
     """parts: [dict(label, times (s), velocities 1-127)]. Writes a type-1 MIDI file."""
     tick = lambda s: int(round(s * bpm / 60 * PPQ))            # noqa: E731
