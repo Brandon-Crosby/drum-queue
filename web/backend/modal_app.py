@@ -23,8 +23,12 @@ REPO = HERE.parent.parent
 
 # ---- knobs ---------------------------------------------------------------
 MIX_MODEL = 'htdemucs_ft'      # 'htdemucs' is ~4x cheaper per song, slightly bleedier drums
-HELYX_RUN = 'runs/helyx-4'     # kit model: this run's last_mdx23c.ckpt on the drumsplit-train volume;
-                               # '' = back to the public MDX23C DrumSep (kick/snare/toms/hh/ride/crash)
+# The site's drum model (stage 2) = "Best of both" (live since Nov 30, 2026): test-app, with the kick and perc
+# stems from satyr-5 (kitcombo.py). A run folder (its last_mdx23c.ckpt) or a checkpoint on the drumsplit-train
+# volume; '' = back to the public MDX23C DrumSep (kick/snare/toms/hh/ride/crash).
+HELYX_RUN = 'runs/test-app/model_bs_roformer_test_app.ckpt'
+HELYX2_RUN = 'runs/satyr-5/model_bs_roformer_ep_18_sdr_5.5479.ckpt'
+KIT_TAKE = 'kick=b,perc=b'
 # Staging (a full test copy: own app, storage and job list; see web/DEPLOY.md "Staging"):
 #   DRUMSPLIT_STAGE=staging modal deploy web/backend/modal_app.py
 # and to try a new model there first:  DRUMSPLIT_HELYX=runs/helyx-6 (same command).
@@ -36,9 +40,11 @@ HELYX_RUN = 'runs/helyx-4'     # kit model: this run's last_mdx23c.ckpt on the d
 STAGE = os.environ.get('DRUMSPLIT_STAGE', '').strip()
 if STAGE not in ('', 'staging'):
     raise SystemExit(f"DRUMSPLIT_STAGE must be empty (live site) or 'staging', not {STAGE!r}")
-HELYX_RUN = os.environ.get('DRUMSPLIT_HELYX') or os.environ.get('HELYX_RUN') or HELYX_RUN
-HELYX2_RUN = os.environ.get('DRUMSPLIT_HELYX2') or os.environ.get('HELYX2_RUN') or ''
-KIT_TAKE = os.environ.get('DRUMSPLIT_TAKE') or os.environ.get('KIT_TAKE') or ''
+_own = os.environ.get('DRUMSPLIT_HELYX') or os.environ.get('HELYX_RUN') or ''
+# Naming a model a (DRUMSPLIT_HELYX) means that model alone, unless a model b is named too.
+HELYX2_RUN = os.environ.get('DRUMSPLIT_HELYX2') or os.environ.get('HELYX2_RUN') or ('' if _own else HELYX2_RUN)
+KIT_TAKE = os.environ.get('DRUMSPLIT_TAKE') or os.environ.get('KIT_TAKE') or ('' if _own else KIT_TAKE)
+HELYX_RUN = _own or HELYX_RUN
 if HELYX2_RUN and not HELYX_RUN:
     raise SystemExit('DRUMSPLIT_HELYX2 needs DRUMSPLIT_HELYX (model a)')
 MIX_MODEL = os.environ.get('DRUMSPLIT_MIX') or os.environ.get('MIX_MODEL') or MIX_MODEL
