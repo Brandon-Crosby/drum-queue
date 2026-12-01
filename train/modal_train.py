@@ -84,7 +84,9 @@ def _prep_mod():
 
 
 @app.function(image=image, volumes={V: vol}, cpu=2, memory=4096, timeout=3600)
-def synth_part(seed: int, n: int, six: bool = False):
+def synth_part(seed: int, n: int, six: bool = False, dark_snare_boost: int = 1):
+    import os
+    os.environ['DRUMSPLIT_DARK_SNARE_BOOST'] = str(dark_snare_boost)   # datagen/render.load_bank
     r = _prep_mod().synth_clips(V / ('data6' if six else 'data') / 'synth', n, seed, six=six)
     vol.commit()
     return r
@@ -141,7 +143,7 @@ def prep(synth: int = 80, synth_only: bool = False):
 @app.function(image=image, volumes={V: vol}, cpu=1, memory=2048, timeout=24 * 3600)
 def pipeline(run: str, hours: float, steps: int, resume: bool = False, synth: int = 0, init: str = '',
              loss: str = 'stem', snare_weight: float = 1.5, bleedless: float = 0.0, arch: str = 'mdx23c',
-             kick_weight: float = 1.0, hh_weight: float = 1.0):
+             kick_weight: float = 1.0, hh_weight: float = 1.0, dark_snare_boost: int = 1):
     """(Re)render `synth` synthesized clips, prep the songs, then train - all in the cloud.
     Modal reruns a job whose machine goes away (helyx-10, Nov 27 2026: rerun from scratch at 00:35, 1.75 GPU-h
     lost, 4 h clock restarted). A rerun of the same run goes straight back to training (train_remote resumes)."""
@@ -154,7 +156,7 @@ def pipeline(run: str, hours: float, steps: int, resume: bool = False, synth: in
                                    kick_weight, hh_weight)
     six = arch != 'mdx23c'
     if synth:
-        for line in synth_part.starmap([(s, 10, six) for s in range(max(1, synth // 10))]):
+        for line in synth_part.starmap([(s, 10, six, dark_snare_boost) for s in range(max(1, synth // 10))]):
             print(line, flush=True)
     held = prep_real.remote(six=six)
     print('held out for validation:', held, flush=True)
@@ -165,21 +167,27 @@ def pipeline(run: str, hours: float, steps: int, resume: bool = False, synth: in
 @app.local_entrypoint()
 def go(run: str = 'helyx-4', hours: float = 4.0, steps: int = 1000, resume: bool = False, synth: int = 0,
        init: str = 'runs/helyx-3/last_mdx23c.ckpt', loss: str = 'mse', snare_weight: float = 1.0,
-       bleedless: float = 0.0, arch: str = 'mdx23c', kick_weight: float = 1.0, hh_weight: float = 1.0):
+       bleedless: float = 0.0, arch: str = 'mdx23c', kick_weight: float = 1.0, hh_weight: float = 1.0,
+       dark_snare_boost: int = 1):
     """Synth + prep + training as ONE job on the deployed app: safe to close the Mac right after.
     First: modal deploy train/modal_train.py   Then: modal run train/modal_train.py::go
     init: the checkpoint a NEW run starts from (path on the volume); ignored with --resume.
     loss: 'stem' = per-stem L1-SNR (each stem counts equally, snare x snare_weight), 'mse' = MSST default.
     bleedless: >0 adds MSST's bleedless penalty (anything in a stem the true stem doesn't have, e.g. hiss
     between hits) with this coefficient; MSST's suggested value is 2e-5 (helyx-8).
-    arch: 'mdx23c' = Helyx; 'bs_roformer' = Satyr (from zero: --init ''; from BSR's weights: --init bsr)."""
+    arch: 'mdx23c' = Helyx; 'bs_roformer' = Satyr (from zero: --init ''; from BSR's weights: --init bsr).
+    dark_snare_boost: n > 1 plays the deep snares of datagen/bank_dark_snares.txt n times as often in the
+    synth clips (needs --synth, so the clips are re-rendered)."""
     if arch not in ARCH:
         raise SystemExit(f'--arch must be one of {sorted(ARCH)}')
+    if dark_snare_boost > 1 and not synth:
+        raise SystemExit('--dark-snare-boost only changes the synth clips: add --synth 80 so they are re-rendered')
     if arch != 'mdx23c' and init == 'runs/helyx-3/last_mdx23c.ckpt':   # 'bsr' = start Satyr from BSR's weights
         init = ''                                  # a Helyx checkpoint can't start a Satyr run
     call = modal.Function.from_name('drumsplit-train', 'pipeline').spawn(run, hours, steps, resume, synth, init,
                                                                           loss, snare_weight, bleedless, arch,
-                                                                          kick_weight, hh_weight)
+                                                                          kick_weight, hh_weight,
+                                                                          dark_snare_boost)
     print(f'Started ({call.object_id}): synth clips, prep, then {hours} h of training on {run} ({arch}).')
     print('Safe to close the terminal or turn the Mac off now.')
     print('Watch it: modal.com -> Apps -> drumsplit-train (deployed) -> pipeline / train_remote')
