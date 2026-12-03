@@ -132,7 +132,7 @@ def load(p):
             n = int(x.shape[1] * SR / sr)
             t = np.linspace(0, x.shape[1] - 1, n)
             x = np.stack([np.interp(t, np.arange(x.shape[1]), c) for c in x]).astype(np.float32)
-        _cache[p] = x[:, :SR * 8]                     # one-shots; cap long tails
+        _cache[p] = x[:, :SR * MAX_SEC]
     return _cache[p]
 
 
@@ -168,6 +168,8 @@ def render(flp: Path, root: Path):
             continue
         try:
             snd = load(f)
+            if role != 'rest':                      # drum one-shots: cap long tails at 8 s. Music (audio
+                snd = snd[:, :SR * 8]               # clips, loops) plays in full: a clip can start minutes in
         except Exception as e:
             log.append(f'  unreadable {parts[-1]}: {e}')
             continue
@@ -225,10 +227,12 @@ def render(flp: Path, root: Path):
         x = repitch(ch['snd'], key - ch['root'] + (ch['cents'] + (fine - 120)) / 100)
         x = x[:, int(off * SR):]
         stop = None
-        if ch['role'] == 'rest':                    # 808s/bass: a note stops at its length or the next note
+        if is_clip:
+            stop = dur                              # audio clip: trimmed to the clip. Not cut at the next clip
+            #   on its channel: two clips of one loop can start together on two playlist tracks (Alt, Dec
+            #   2026: the 'next note' rule cut both to nothing and the guitar went silent)
+        elif ch['role'] == 'rest':                  # 808s/bass: a note stops at its length or the next note
             stop = min(dur if dur > 0 else 1e9, nxt[k] - sec)
-        elif is_clip:
-            stop = dur                              # audio clip: trimmed to the clip
         if stop is not None and stop * SR < x.shape[1]:
             m = max(1, int(stop * SR))
             x = x[:, :m].copy()
