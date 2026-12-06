@@ -208,12 +208,24 @@ function setStep(k, pct) {
 }
 // ---------- process log: short technical lines under the steps. Lines for the GPU steps describe
 // what that step really does; one-shot lines come from the server with the song's real numbers.
+// Stage 1 / drum model lines follow what this split really runs (team mode can pick both; the public
+// gets the site's setup: Demucs, then Best of both). LOGS keeps the defaults (the Mac app swaps queue).
+const MIX_LOG = {
+  htdemucs_ft: 'Demucs ensemble · one fine-tuned model per source',
+  bs_roformer_4stem: 'BS-RoFormer band-split model · drums vs. bass, vocals, other',
+};
+const KIT_LOG = {
+  'best-of-both': ['Two drum models · each kit piece from the one that does it best',
+                   'Kick and percussion from one model, snare and hats from the other'],
+  'helyx-10': ['Helyx-10 drum model · kick · snare · percussion · hi-hat'],
+  'test-app': ['test-app drum model · one stem per kit piece'],
+};
 const LOGS = {
   queue: ['Requesting a GPU · L4 → A10 → T4 → L40S → A100', 'Waiting for a container to start',
-          'Cold start: loading both separation models into GPU memory'],
-  mix: ['Decoding audio · 44.1 kHz stereo', 'Demucs ensemble · one fine-tuned model per source',
-        'Processing in overlapping 7.8 s windows', 'Separating drums from bass, vocals and melodic parts'],
-  kit: ['Helyx drum model · kick · snare · percussion · hi-hat', 'Overlap ×4 to smooth window edges',
+          'Cold start: loading the separation models into GPU memory'],
+  mix: ['Decoding audio · 44.1 kHz stereo', MIX_LOG.htdemucs_ft,
+        'Processing in overlapping windows', 'Separating drums from bass, vocals and melodic parts'],
+  kit: [...KIT_LOG['best-of-both'], 'Overlapping windows to smooth the edges',
         'Writing one stem per kit piece'],
   finish: ['Encoding MP3 previews for the mixer'],
 };
@@ -226,6 +238,12 @@ function logDraw() {
   const box = $('#log'), show = LOG.lines.slice(-6);
   box.replaceChildren(...show.map((l, i) => el('div', i === show.length - 1 ? 'now' : null, '› ' + l)));
 }
+function logsFor(j, k) {                                         // LOGS, with this split's own models
+  const lines = [...(LOGS[k] || [])];
+  if (k === 'mix' && j && MIX_LOG[j.mix]) lines[1] = MIX_LOG[j.mix];
+  if (k === 'kit' && j && KIT_LOG[j.kit]) lines.splice(0, lines.length - 2, ...KIT_LOG[j.kit]);
+  return lines;
+}
 function logReset() { Object.assign(LOG, { lines: [], step: '', i: 0, t: 0, last: '' }); logDraw(); }
 function logTick(j, k) {
   const [stage, detail] = (j.stage || '').split(' — ');
@@ -235,7 +253,7 @@ function logTick(j, k) {
     return;
   }
   if (stage && stage !== LOG.last && j.status === 'running') { LOG.last = stage; logPush(stage); }
-  const now = Date.now(), lines = LOGS[k] || [];
+  const now = Date.now(), lines = logsFor(j, k);
   if (LOG.i < lines.length && now - LOG.t > 3500) { logPush(lines[LOG.i++]); LOG.t = now; }
 }
 function stepOf(j) {
