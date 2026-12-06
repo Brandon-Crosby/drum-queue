@@ -192,7 +192,9 @@ web_image = (
     modal.Image.debian_slim(python_version='3.11')
     .uv_pip_install('fastapi[standard]', 'python-multipart', 'mutagen')
     .env(PUBLIC_ENV)
-    .add_local_file(HERE / 'service.py', '/root/service.py')
+    # copy=True bakes service.py into the image. Mounted at container start instead, the hourly cleanup
+    # failed with "No module named 'service'" (Dec 5, 2026) while the same file reached the web server.
+    .add_local_file(HERE / 'service.py', '/root/service.py', copy=True)
 )
 
 
