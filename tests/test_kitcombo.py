@@ -1,11 +1,14 @@
 import sys
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import kitcombo  # noqa: E402
+from engine import ComboKit, HelyxKit  # noqa: E402
 
 
 def stems(names, val, n=8):
@@ -13,6 +16,33 @@ def stems(names, val, n=8):
 
 
 class KitCombo(unittest.TestCase):
+    def test_combo_skips_only_unused_heads(self):
+        def kit(instruments, val):
+            instance = HelyxKit.__new__(HelyxKit)
+            instance.arch = 'bs_roformer'
+            instance.cfg = SimpleNamespace(training=SimpleNamespace(instruments=instruments))
+            instance.model = SimpleNamespace(forward=lambda audio, active_stem_ids=None: None)
+            instance.demix = Mock(side_effect=lambda audio, outputs=instruments: (stems(outputs, val), 44100))
+            return instance
+
+        a = kit(['kick', 'snare', 'toms', 'hh', 'cymbals'], 1)
+        b = kit(['kick', 'snare', 'toms', 'hh', 'cymbals', 'perc', 'other'], 2)
+        combo = ComboKit(a, b, 'kick=b,perc=b')
+        with patch('engine.write_kit_stems', side_effect=lambda res, sr, work: kitcombo.fold_perc(res)):
+            optimized = combo.split('audio', 'work')
+            a.demix.assert_called_once_with('audio', outputs=('snare', 'toms', 'hh', 'cymbals'))
+            b.demix.assert_called_once_with('audio', outputs=('kick', 'perc'))
+
+            a.demix.reset_mock()
+            b.demix.reset_mock()
+            b.model.forward = lambda audio: None
+            full = combo.split('audio', 'work')
+            a.demix.assert_called_once_with('audio')
+            b.demix.assert_called_once_with('audio')
+
+        for name in ('kick', 'snare', 'perc', 'hh'):
+            np.testing.assert_array_equal(optimized[name], full[name])
+
     def test_best_of_both(self):
         a = stems(['kick', 'snare', 'toms', 'hh', 'cymbals'], 1.0)                   # test-app
         b = stems(['kick', 'snare', 'toms', 'hh', 'cymbals', 'perc', 'other'], 2.0)  # satyr-5

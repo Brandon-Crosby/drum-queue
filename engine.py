@@ -6,6 +6,8 @@ Stage 2 is either the public MDX23C DrumSep (kick/snare/toms/hh/ride/crash) or o
 Same two-stage chain Xport Studio's "drum kit" add-on uses, via python-audio-separator.
 Pure functions plus a small model cache, no web code. app.py calls process() once per job.
 """
+import copy
+import inspect
 import logging
 import re
 import shutil
@@ -272,17 +274,45 @@ class HelyxKit:
         self.dev = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
         self.model, self.cfg = model.to(self.dev).eval(), cfg
 
-    def demix(self, audio):
-        """-> ({stem: (channels, samples)}, sr), every stem the model has."""
+    def supports_head_selection(self, instruments):
+        training = self.cfg.training
+        if (self.arch != 'bs_roformer' or getattr(training, 'target_instrument', None)
+                or sorted(training.instruments) != sorted(instruments)):
+            return False
+        try:
+            return 'active_stem_ids' in inspect.signature(self.model.forward).parameters
+        except (TypeError, ValueError):
+            return False
+
+    def demix(self, audio, *, outputs=None):
+        """Return stem arrays and sample rate, with all heads enabled by default."""
         import numpy as np
         import soundfile as sf
         import torch
         from utils.model_utils import demix
+
+        cfg, model = self.cfg, self.model
+        if outputs is not None:
+            instruments = list(cfg.training.instruments)
+            indices = [i for i, name in enumerate(instruments) if name in outputs]
+            cfg = copy.deepcopy(cfg)
+            cfg.training.instruments = [instruments[i] for i in indices]
+
+            class SelectedHeads(torch.nn.Module):
+                def __init__(self, base_model):
+                    super().__init__()
+                    self.base_model = base_model
+
+                def forward(self, audio):
+                    return self.base_model(audio, active_stem_ids=indices)
+
+            model = SelectedHeads(model).eval()
+
         x, sr = sf.read(str(audio), dtype='float32', always_2d=True)
         if x.shape[1] == 1:
             x = np.repeat(x, 2, 1)
         with torch.inference_mode():
-            res = demix(self.cfg, self.model, torch.tensor(x[:, :2].T), self.dev, self.arch)
+            res = demix(cfg, model, torch.tensor(x[:, :2].T), self.dev, self.arch)
         return {k: np.asarray(v) for k, v in res.items()}, sr
 
     def split(self, audio, work):
@@ -299,8 +329,17 @@ class ComboKit:
 
     def split(self, audio, work):
         import kitcombo
-        ra, sr = self.a.demix(audio)
-        rb, _ = self.b.demix(audio)
+        primary = ('snare', 'toms', 'hh', 'cymbals')
+        secondary = ('kick', 'perc')
+        if (self.take == {'kick': 'b', 'perc': 'b'}
+                and self.a.supports_head_selection((*primary, 'kick'))
+                and self.b.supports_head_selection((*primary, *secondary, 'other'))):
+            # Toms and cymbals still contribute to the final percussion WAV.
+            ra, sr = self.a.demix(audio, outputs=primary)
+            rb, _ = self.b.demix(audio, outputs=secondary)
+        else:
+            ra, sr = self.a.demix(audio)
+            rb, _ = self.b.demix(audio)
         return write_kit_stems(kitcombo.combine(ra, rb, self.take), sr, work)
 
 
