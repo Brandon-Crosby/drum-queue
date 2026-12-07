@@ -69,7 +69,7 @@ index 9303283..2bb6475 100644
                  self.kit, self.kit_key = kit, overlap
              return self.kit
          if self.kit_key != overlap:
-@@ -257,19 +282,19 @@ class HelyxKit:
+@@ -257,18 +282,18 @@ class HelyxKit:
      """Our drum model (Helyx = MDX23C, Satyr / test-app = BS-RoFormer; MSST names the checkpoint file by
      model type), run with MSST's own loader and demix (the same code as eval/batch_eval.py)."""
  
@@ -91,7 +91,6 @@ index 9303283..2bb6475 100644
 +        self.dev = torch_device(torch, device)
          self.model, self.cfg = model.to(self.dev).eval(), cfg
  
-     def demix(self, audio):
 @@ -476,7 +501,7 @@ def process(job, out_root, models, stage, preview_fmt='wav', max_seconds=None):
                  sys.path.insert(0, kd)
              import clean
