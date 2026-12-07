@@ -41,6 +41,7 @@ import zlib
 from pathlib import PurePosixPath
 
 RECORDS = ('7860223', '7882857')            # Zenodo: part 1 (StemGMD.z01-z06), part 2 (StemGMD.zip + extras)
+EVAL_ZIP = 'StemGMD_eval_session.zip'      # the held-out takes live in their own zip (part 2), not in DISKS
 DISKS = ('StemGMD.z01', 'StemGMD.z02', 'StemGMD.z03', 'StemGMD.z04', 'StemGMD.z05', 'StemGMD.z06', 'StemGMD.zip')
 DEST = 'trainset-stemgmd'
 PREVIEW = 'stemgmd-preview'
@@ -227,12 +228,17 @@ def _http_range(url, off, n, tries=6):
             time.sleep(2 ** i)
 
 
-def zenodo_disks():
+def zenodo_files():
     files = {}
     for rec in RECORDS:
         with urllib.request.urlopen(f'https://zenodo.org/api/records/{rec}', timeout=60) as r:
             for f in json.load(r)['files']:
                 files[f['key']] = (f['links']['self'], f['size'])
+    return files
+
+
+def zenodo_disks():
+    files = zenodo_files()
     return [files[k] for k in DISKS]
 
 
@@ -277,7 +283,7 @@ def pick_live(entries, n=8):
     at least 25 s, one take per performance, spread over the kits."""
     todo = plan(entries, styles=('rock', 'punk', 'funk', 'pop', 'soul'), kits=10, eval_only=True)
     secs = lambda files: max(e['usize'] for e in files['kick']) / (SR * 4)  # noqa: E731  16-bit stereo
-    todo = [t for t in todo if '_beat_' in t[0] and secs(t[1]) >= 25]
+    todo = [t for t in todo if '_beat_' in t[0] and secs(t[1]) >= 20]
     out, kits_used, perfs = [], {}, set()
     for name, files in sorted(todo, key=lambda t: -secs(t[1])):
         perf, kit = name.split('__')
@@ -384,6 +390,22 @@ if modal:
         vol.commit()
         return f'{name}: {secs:.0f} s'
 
+    @app.function(image=image, volumes={'/vol': vol}, timeout=1800)
+    def index_eval():
+        """The held-out takes' zip (StemGMD_eval_session.zip, 5 GB, 4,010 files): its file list, kept like index()."""
+        import os
+        path = '/vol/stemgmd-eval-index.json'
+        if os.path.exists(path):
+            with open(path) as f:
+                return json.load(f)
+        disks = [zenodo_files()[EVAL_ZIP]]
+        ents = [e for e in RemoteZip(disks).entries() if e['name'].startswith('StemGMD/audio/')]
+        idx = dict(disks=disks, entries=ents)
+        with open(path, 'w') as f:
+            json.dump(idx, f)
+        vol.commit()
+        return idx
+
     @app.function(image=image, volumes={'/vol': vol, '/eval': eval_vol}, cpu=2, memory=4096, timeout=3600,
                   max_containers=8)
     def make_live(name: str, files: dict, disks: list, music_beat: str):
@@ -417,9 +439,12 @@ if modal:
             rock = sorted(e.path.split('/')[-1] for e in eval_vol.listdir('/testset') if e.path.endswith('(rock)'))
             if not rock:
                 raise SystemExit('No rock test beats on the eval volume yet: run batch_eval --only rock first')
-            todo = pick_live(ents, n=limit or 8)
+            ev = index_eval.remote()
+            todo = pick_live(ev['entries'], n=limit or 8)
             print(f'live test: {len(todo)} held-out takes, {download_size(todo) / 1e6:.0f} MB to read from Zenodo')
-            jobs = [(n, f, disks, rock[i % len(rock)]) for i, (n, f) in enumerate(todo)]
+            if not todo:
+                raise SystemExit('No held-out takes matched (rock/punk/funk/pop/soul beats of 20 s or more)')
+            jobs = [(n, f, ev['disks'], rock[i % len(rock)]) for i, (n, f) in enumerate(todo)]
             for line in make_live.starmap(jobs):
                 print(line, flush=True)
             print('done. Score them:  modal run eval/batch_eval.py --ckpt /runs/test-app/model_bs_roformer_test_app.ckpt '
