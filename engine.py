@@ -299,17 +299,27 @@ class ComboKit:
 
     def split(self, audio, work):
         import kitcombo
+        import numpy as np
+        import soundfile as sf
         ra, sr = self.a.demix(audio)
-        rb, _ = self.b.demix(audio)
-        return write_kit_stems(kitcombo.combine(ra, rb, self.take), sr, work)
+        rb, second_sr = self.b.demix(audio)
+        mixture, mixture_sr = sf.read(str(audio), dtype='float32', always_2d=True)
+        if sr != second_sr or sr != mixture_sr:
+            raise ValueError('Kit models and mixture must use the same sample rate')
+        if mixture.shape[1] == 1:
+            mixture = np.repeat(mixture, 2, axis=1)
+        return write_kit_stems(kitcombo.combine(ra, rb, self.take), sr, work,
+                               mixture=mixture[:, :2].T)
 
 
-def write_kit_stems(res, sr, work):
+def write_kit_stems(res, sr, work, *, mixture=None):
     """A drum model's stems -> the site's kit (kick/snare/perc/hh WAVs): toms/cymbals fold into perc."""
     import numpy as np
     import soundfile as sf
     import kitcombo
     res = kitcombo.fold_perc(res)
+    if mixture is not None:
+        res = kitcombo.bound_percussion_level(res, mixture)
     out = {}
     for k in HELYX_KIT:
         if k in res:
