@@ -1,7 +1,9 @@
-"""train/stemgmd.py: which files feed which stem, which performances/kits get fetched, and the folder made."""
+"""train/stemgmd.py: reading files out of a split zip by byte ranges, what gets picked, the folder made."""
+import io
 import sys
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 
 import numpy as np
@@ -10,61 +12,98 @@ import soundfile as sf
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'train'))
 import stemgmd  # noqa: E402
 
-KIT = ['kick.wav', 'snare.wav', 'hihat.wav', 'tom_low.wav', 'tom_mid.wav', 'tom_high.wav', 'crash.wav',
-       'ride.wav', 'mix.wav']
+INSTS = ['kick', 'snare', 'hihat_closed', 'hihat_open', 'low_tom', 'mid_tom', 'hi_tom', 'crash', 'ride']
 
 
-def listing():
-    paths = []
-    for perf in ('1_rock_80_beat_4-4', '2_jazz_120_beat_4-4', '3_funk_95_fill_4-4'):
-        for k in range(10):
-            paths += [f'StemGMD/drummer1/session1/{perf}/kit_{k:02d}/{f}' for f in KIT]
-        paths.append(f'StemGMD/drummer1/session1/{perf}/midi/file.mid')
-    paths += [f'StemGMD/eval_session/1_rock_100_beat_4-4/kit_00/{f}' for f in KIT]
-    return paths
+def wav_bytes(seconds=1.0, at=0.1):
+    x = np.zeros((int(44100 * seconds), 2), np.float32)
+    x[int(44100 * at):int(44100 * at) + 50] = 0.5
+    b = io.BytesIO()
+    sf.write(b, x, 44100, format='WAV', subtype='PCM_16')
+    return b.getvalue()
 
 
-class StemGMD(unittest.TestCase):
-    def test_roles(self):
-        got = {f: stemgmd.stem_role(f) for f in KIT}
-        self.assertEqual(got['kick.wav'], 'kick')
-        self.assertEqual(got['hihat.wav'], 'hh')
-        self.assertEqual({got[f] for f in ('tom_low.wav', 'tom_mid.wav', 'tom_high.wav')}, {'toms'})
-        self.assertEqual({got['crash.wav'], got['ride.wav']}, {'cymbals'})
-        self.assertIsNone(got['mix.wav'])
-        self.assertEqual(stemgmd.style_of('1_rock_80_beat_4-4'), 'rock')
+def names():
+    out = ['StemGMD/info.csv']
+    for sess, perf in (('session1', '51_rock-shuffle_125_beat_4-4'), ('session1', '4_jazz-funk_116_beat_4-4'),
+                       ('session2', '7_funk-groove7_95_fill_4-4'), ('eval_session', '8_rock-groove8_65_beat_4-4')):
+        for kit in ('heavy', 'portland', 'retro_rock'):
+            out += [f'StemGMD/audio/drummer1/{sess}/{kit}/{i}/{perf}.wav' for i in INSTS]
+    return out
 
-    def test_plan_picks_styles_and_kits_skips_eval(self):
-        todo = stemgmd.plan(listing(), styles=('rock', 'funk'), kits=3)
-        self.assertEqual(len(todo), 6)                                   # 2 performances x 3 kits
-        self.assertTrue(all('jazz' not in n and 'eval' not in n for n, _ in todo))
-        self.assertEqual(todo, stemgmd.plan(listing(), styles=('rock', 'funk'), kits=3))   # same every run
-        name, files = todo[0]
+
+class SplitZip(unittest.TestCase):
+    def test_reads_files_across_pieces(self):
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, 'w', zipfile.ZIP_DEFLATED) as z:
+            for n in names()[:12]:
+                with z.open(n, 'w', force_zip64=True) as f:
+                    f.write(wav_bytes() if n.endswith('.wav') else b'drummer,session\n')
+        data = buf.getvalue()
+        cuts = [0, len(data) // 3, 2 * len(data) // 3, len(data)]          # 3 pieces, like z01, z02, .zip
+        pieces = {f'p{i}': data[cuts[i]:cuts[i + 1]] for i in range(3)}
+        reads = []
+
+        def fetch(url, off, n):
+            reads.append(n)
+            return pieces[url][off:off + n]
+        rz = stemgmd.RemoteZip([(k, len(v)) for k, v in pieces.items()], fetch=fetch)
+        ents = rz.entries()
+        self.assertEqual([e['name'] for e in ents], names()[:12])
+        for e in ents:
+            with zipfile.ZipFile(io.BytesIO(data)) as z:
+                self.assertEqual(rz.get(e), z.read(e['name']), e['name'])
+        self.assertLess(max(reads), len(data))                              # never the whole archive
+
+
+class Picking(unittest.TestCase):
+    def entries(self):
+        return [dict(name=n, csize=10) for n in names()]
+
+    def test_roles_styles(self):
+        self.assertEqual(stemgmd.stem_role('hihat_open'), 'hh')
+        self.assertEqual({stemgmd.stem_role(t) for t in ('low_tom', 'mid_tom', 'hi_tom')}, {'toms'})
+        self.assertEqual({stemgmd.stem_role('crash'), stemgmd.stem_role('ride')}, {'cymbals'})
+        self.assertEqual(stemgmd.style_of('91_neworleans-funk_93_beat_4-4'), 'neworleans')
+        self.assertIsNone(stemgmd.parse_path('StemGMD/midi/drummer1/session1/x.mid'))
+
+    def test_plan_by_kit_names(self):
+        todo = stemgmd.plan(self.entries(), styles=('rock', 'funk'), kits=('heavy', 'retro'))
+        got = sorted(n for n, _ in todo)
+        self.assertEqual(len(got), 4)                                       # rock + funk takes x 2 kits
+        self.assertTrue(all('jazz' not in n and 'eval' not in n and 'portland' not in n for n in got))
+        files = dict(todo)[got[0]]
         self.assertEqual(len(files['toms']), 3)
-        self.assertEqual(len(files['cymbals']), 2)
-        _, size = stemgmd.plan(listing(), styles=('rock',), kits=1, sizes={p: 10 for p in listing()})
-        self.assertEqual(size, 80)                                       # 8 stems (no mix) x 10 bytes
+        self.assertEqual(len(files['hh']), 2)
+        self.assertEqual(stemgmd.download_size(todo), 4 * 9 * 10)
 
+    def test_plan_by_count_is_stable_and_eval_only(self):
+        a = stemgmd.plan(self.entries(), styles=('rock',), kits=2)
+        self.assertEqual(a, stemgmd.plan(self.entries(), styles=('rock',), kits=2))
+        self.assertEqual(len(a), 2)
+        ev = stemgmd.plan(self.entries(), styles=('rock',), kits=3, eval_only=True)
+        self.assertTrue(ev and all('eval_session' in n for n, _ in ev))
+
+
+class Convert(unittest.TestCase):
     def test_convert_writes_training_folder(self):
         with tempfile.TemporaryDirectory() as tmp:
             t = Path(tmp)
             files = {}
-            for i, (role, name) in enumerate([('kick', 'kick'), ('snare', 'snare'), ('hh', 'hihat'),
-                                              ('toms', 'tom_low'), ('toms', 'tom_high'), ('cymbals', 'ride')]):
+            for i, (role, name) in enumerate([('kick', 'kick'), ('snare', 'snare'), ('hh', 'hihat_closed'),
+                                              ('toms', 'low_tom'), ('toms', 'hi_tom'), ('cymbals', 'ride')]):
                 p = t / f'{name}.wav'
-                x = np.zeros((44100 * 6, 2), np.float32)
-                x[44100 * i:44100 * i + 100] = 0.5
-                sf.write(str(p), x, 44100)
+                p.write_bytes(wav_bytes(6, at=i))
                 files.setdefault(role, []).append(str(p))
             secs = stemgmd.convert(files, t / 'out')
             self.assertAlmostEqual(secs, 6, places=2)
             for k in ('kick', 'snare', 'hh', 'toms', 'cymbals', 'other_drums', 'perc_only'):
                 self.assertTrue((t / 'out' / f'{k}.flac').exists(), k)
             toms, _ = sf.read(str(t / 'out' / 'toms.flac'))
-            self.assertGreater(np.abs(toms[44100 * 3:44100 * 3 + 100]).max(), 0.1)   # both toms summed
+            self.assertGreater(np.abs(toms[44100 * 3:44100 * 3 + 100]).max(), 0.1)
             self.assertGreater(np.abs(toms[44100 * 4:44100 * 4 + 100]).max(), 0.1)
             od, _ = sf.read(str(t / 'out' / 'other_drums.flac'))
-            self.assertGreater(np.abs(od[44100 * 5:44100 * 5 + 100]).max(), 0.1)     # cymbals in other_drums
+            self.assertGreater(np.abs(od[44100 * 5:44100 * 5 + 100]).max(), 0.1)
 
 
 if __name__ == '__main__':

@@ -1,13 +1,17 @@
 """stemgmd.py - bring StemGMD's live-played acoustic drums into the training set (for rock and live drums).
 
 StemGMD (Mezza et al., Politecnico di Milano, CC BY 4.0): Google Magenta's Groove MIDI Dataset - 13.6 h of
-real drummers playing - rendered on 10 acoustic kits, every kit piece its own 44.1 kHz stereo WAV. Our own
+real drummers playing - rendered on 10 Logic Pro kits (Bluebird, Brooklyn, Detroit Garage, East Bay, Heavy,
+Motown Revisited, Portland, Retro Rock, Roots, SoCal), every kit piece its own 44.1 kHz stereo WAV. Our own
 training data is mostly programmed drums; this is the live-drum side (ghost notes, fills, toms, ringing
 cymbals) that rock songs need. Credit it on the site if a model trained on it goes live. Train on it only:
-its sounds come from Logic Pro's kits, which may not be shipped as samples, so none of it goes in a kit.
+its sounds are Logic Pro's, which may not be shipped as samples, so none of it goes in a kit.
 
-Only the styles and kits you ask for are downloaded, file by file (Hugging Face mirror of the Zenodo
-release; the Zenodo copy is one 1.1 TB split zip). Each performance + kit becomes one training "song":
+Nothing is downloaded whole. The only copy is on Zenodo as one zip split in 7 pieces (~211 GB; 1.1 TB
+unzipped). Zenodo serves byte ranges, so this reads the zip's 16 MB table of contents, then pulls just the
+chosen files out of the middle of the pieces. Everything runs on Modal; nothing touches your computer.
+
+Each performance + kit becomes one training "song" on the drumsplit-train volume:
 
   /vol/trainset-stemgmd/<drummer>_<session>_<performance>__<kit>/
       kick.flac snare.flac hh.flac toms.flac cymbals.flac other_drums.flac perc_only.flac
@@ -16,29 +20,40 @@ other_drums = toms + cymbals (for the 5-stem models), perc_only is silence (no h
 no rest.flac (no music: prep.py treats it as silence). Any /vol/trainset* folder is read by the next
 `modal run train/modal_train.py::prep`, so this is opt-in: until you fetch, nothing changes.
 
-  modal run train/stemgmd.py                                  # scan: what's there, per style, and the size
-  modal run train/stemgmd.py --action fetch --kits 3          # rock-ish styles, 3 kits each (~100 GB raw)
-  modal run train/stemgmd.py --action fetch --styles rock,punk --kits 2 --limit 20   # a small trial
+  modal run train/stemgmd.py                                    # scan: kits, styles, the download size
+  modal run train/stemgmd.py --action preview                   # a few grooves to listen to (~100 MB), then:
+      modal volume get drumsplit-train /stemgmd-preview ~/DrumSplits/StemGMD-preview
+  modal run train/stemgmd.py --action fetch                     # rock-ish styles on the rock-ish kits
+  modal run train/stemgmd.py --action fetch --kits heavy,retro_rock --limit 20    # a small trial
 
-The eval_session folder (StemGMD's test drummers) is never fetched for training.
+StemGMD's eval_session folders (its test takes) are never fetched for training.
 """
 import hashlib
+import json
 import re
+import struct
+import time
+import urllib.request
+import zlib
 from pathlib import PurePosixPath
 
-REPO = 'schismaudio/stemgmd'
+RECORDS = ('7860223', '7882857')            # Zenodo: part 1 (StemGMD.z01-z06), part 2 (StemGMD.zip + extras)
+DISKS = ('StemGMD.z01', 'StemGMD.z02', 'StemGMD.z03', 'StemGMD.z04', 'StemGMD.z05', 'StemGMD.z06', 'StemGMD.zip')
 DEST = 'trainset-stemgmd'
+PREVIEW = 'stemgmd-preview'
 # Live-drum styles in Groove MIDI whose playing sits closest to rock records (it also has jazz, latin,
 # afrobeat, hiphop...: our own data covers the programmed side of those already).
 ROCKISH = ('rock', 'punk', 'pop', 'funk', 'soul', 'blues', 'indie', 'country', 'gospel', 'neworleans')
+KITS = ('heavy', 'retro', 'garage', 'brooklyn')   # kit folder names containing these (Heavy, Retro Rock, ...)
 ROLE_ORDER = ('kick', 'snare', 'hh', 'toms', 'cymbals')
 SR = 44100
 
 
-def stem_role(filename):
-    """Which training stem a StemGMD file feeds: kick, snare, hh, toms, cymbals, or None (mix, MIDI, ...)."""
-    n = PurePosixPath(filename).stem.lower()
-    if n.startswith('mix') or not filename.lower().endswith('.wav'):
+# ---------------------------------------------------------------- what to take
+def stem_role(name):
+    """Which training stem a StemGMD instrument folder (or file name) feeds; None for anything else."""
+    n = PurePosixPath(name).stem.lower()
+    if n.startswith('mix'):
         return None
     if 'kick' in n or n in ('bd', 'bass_drum'):
         return 'kick'
@@ -54,47 +69,171 @@ def stem_role(filename):
 
 
 def style_of(perf):
-    """'1_rock_80_beat_4-4' -> 'rock'; 'rock-indie' style names keep their first part."""
+    """'51_rock-shuffle_125_beat_4-4' -> 'rock'; '91_neworleans-funk_93_beat_4-4' -> 'neworleans'."""
     m = re.match(r'\d+_([a-z]+)', perf.lower())
     return m.group(1) if m else ''
 
 
-def plan(paths, styles=ROCKISH, kits=3, limit=0, sizes=None):
-    """From the repo's file list, the (song name, {role: [files]}) pairs to fetch: performances of the given
-    styles, `kits` kits each (picked per performance, the same every run), never eval_session."""
+def parse_path(path):
+    """'StemGMD/audio/drummer7/session3/portland/hi_tom/74_x_93_fill_4-4.wav' ->
+    (drummer, session, kit, instrument, performance) or None."""
+    p = PurePosixPath(path)
+    parts = p.parts
+    if len(parts) != 7 or parts[1] != 'audio' or p.suffix.lower() != '.wav':
+        return None
+    return parts[2], parts[3], parts[4], parts[5], p.stem
+
+
+def plan(entries, styles=ROCKISH, kits=KITS, limit=0, eval_only=False):
+    """From the zip's entries ({name, csize, ...}), the songs to make: [(song name, {role: [entries]})],
+    each a performance on one kit. kits: kit-name fragments ('heavy', 'retro'), or an int = that many kits per
+    performance, picked the same way every run. Never StemGMD's eval_session takes (unless eval_only)."""
     perfs = {}
-    for p in paths:
-        parts = PurePosixPath(p).parts
-        try:
-            i = next(k for k, s in enumerate(parts) if re.fullmatch(r'kit_\d+', s))
-        except StopIteration:
+    for e in entries:
+        got = parse_path(e['name'])
+        if not got:
             continue
-        if i < 3 or any(s.startswith('eval') for s in parts[:i]):
+        drummer, session, kit, inst, perf = got
+        if (session.startswith('eval')) != eval_only:
             continue
-        perf = parts[i - 1]
         if styles and style_of(perf) not in styles:
             continue
-        role = stem_role(parts[-1])
+        role = stem_role(inst)
         if not role:
             continue
-        key = (parts[i - 3], parts[i - 2], perf)
-        perfs.setdefault(key, {}).setdefault(parts[i], {}).setdefault(role, []).append(p)
+        perfs.setdefault((drummer, session, perf), {}).setdefault(kit, {}).setdefault(role, []).append(e)
     out = []
     for key in sorted(perfs):
         have = sorted(perfs[key])
-        seed = int(hashlib.sha1('/'.join(key).encode()).hexdigest()[:8], 16)
-        order = sorted(have, key=lambda k: hashlib.sha1(f'{seed}{k}'.encode()).hexdigest())
-        for kit in sorted(order[:kits]):
+        if isinstance(kits, int):
+            seed = hashlib.sha1('/'.join(key).encode()).hexdigest()
+            pick = sorted(sorted(have, key=lambda k: hashlib.sha1(f'{seed}{k}'.encode()).hexdigest())[:kits])
+        else:
+            pick = [k for k in have if any(f in k.lower() for f in kits)]
+        for kit in pick:
             files = perfs[key][kit]
             if 'kick' in files and 'snare' in files:
                 out.append(('_'.join(key) + '__' + kit, files))
-    if limit:
-        out = out[:limit]
-    if sizes is not None:
-        return out, sum(sizes.get(f, 0) for _, files in out for fs in files.values() for f in fs)
-    return out
+    return out[:limit] if limit else out
 
 
+def download_size(todo):
+    return sum(e['csize'] for _, files in todo for es in files.values() for e in es)
+
+
+# ---------------------------------------------------------------- the split zip, read in place on Zenodo
+class RemoteZip:
+    """A split zip (z01..z06 + .zip) read with HTTP byte ranges. disks: [(url, size)] in order."""
+
+    def __init__(self, disks, fetch=None):
+        self.disks = disks
+        self.fetch = fetch or _http_range
+
+    def read(self, disk, off, n):
+        """n bytes from offset `off` of piece `disk`, running on into the next pieces when needed."""
+        out = bytearray()
+        while n > 0:
+            url, size = self.disks[disk]
+            if off >= size:
+                disk, off = disk + 1, off - size
+                continue
+            k = min(n, size - off)
+            out += self.fetch(url, off, k)
+            n -= k
+            disk, off = disk + 1, 0
+        return bytes(out)
+
+    def entries(self):
+        """Every file in the zip: [{name, method, csize, usize, crc, disk, offset}] (zip64 aware)."""
+        last = len(self.disks) - 1
+        size = self.disks[last][1]
+        tail_n = min(size, 70000)
+        tail = self.read(last, size - tail_n, tail_n)
+        e = tail.rfind(b'PK\x05\x06')
+        if e < 0:
+            raise ValueError('no end of central directory')
+        cd_disk = struct.unpack('<H', tail[e + 6:e + 8])[0]
+        cd_size, cd_off = struct.unpack('<II', tail[e + 12:e + 20])
+        loc = e - 20
+        if loc >= 0 and tail[loc:loc + 4] == b'PK\x06\x07':          # zip64
+            z_disk, z_off = struct.unpack('<IQ', tail[loc + 4:loc + 16])
+            rec = self.read(z_disk, z_off, 56)
+            if rec[:4] != b'PK\x06\x06':
+                raise ValueError('bad zip64 end record')
+            cd_disk = struct.unpack('<I', rec[20:24])[0]
+            cd_size, cd_off = struct.unpack('<QQ', rec[40:56])
+        cd = self.read(cd_disk, cd_off, cd_size)
+        out, p = [], 0
+        while p + 46 <= len(cd) and cd[p:p + 4] == b'PK\x01\x02':
+            (method, crc, csize, usize, fl, xl, cl, disk, off) = (
+                struct.unpack('<H', cd[p + 10:p + 12])[0], *struct.unpack('<III', cd[p + 16:p + 28]),
+                *struct.unpack('<HHHH', cd[p + 28:p + 36]), struct.unpack('<I', cd[p + 42:p + 46])[0])
+            name = cd[p + 46:p + 46 + fl].decode('utf-8', 'replace')
+            x = cd[p + 46 + fl:p + 46 + fl + xl]
+            q = 0
+            while q + 4 <= len(x):                                    # zip64 extra: only the maxed fields
+                tag, ln = struct.unpack('<HH', x[q:q + 4])
+                if tag == 1:
+                    v, r = x[q + 4:q + 4 + ln], 0
+                    if usize == 0xFFFFFFFF:
+                        usize, r = struct.unpack('<Q', v[r:r + 8])[0], r + 8
+                    if csize == 0xFFFFFFFF:
+                        csize, r = struct.unpack('<Q', v[r:r + 8])[0], r + 8
+                    if off == 0xFFFFFFFF:
+                        off, r = struct.unpack('<Q', v[r:r + 8])[0], r + 8
+                    if disk == 0xFFFF:
+                        disk = struct.unpack('<I', v[r:r + 4])[0]
+                q += 4 + ln
+            out.append(dict(name=name, method=method, csize=csize, usize=usize, crc=crc, disk=disk, offset=off))
+            p += 46 + fl + xl + cl
+        return out
+
+    def get(self, e):
+        """One file's bytes, checked against its CRC."""
+        head = self.read(e['disk'], e['offset'], 30)
+        if head[:4] != b'PK\x03\x04':
+            raise ValueError(f"{e['name']}: no local header")
+        fl, xl = struct.unpack('<HH', head[26:30])
+        # the data starts after the local header, maybe in the next piece
+        disk, off = e['disk'], e['offset'] + 30 + fl + xl
+        while off >= self.disks[disk][1]:
+            off -= self.disks[disk][1]
+            disk += 1
+        raw = self.read(disk, off, e['csize'])
+        data = zlib.decompressobj(-15).decompress(raw) if e['method'] == 8 else raw
+        if e['method'] not in (0, 8):
+            raise ValueError(f"{e['name']}: compression {e['method']}")
+        if zlib.crc32(data) & 0xFFFFFFFF != e['crc']:
+            raise ValueError(f"{e['name']}: CRC mismatch")
+        return data
+
+
+def _http_range(url, off, n, tries=6):
+    for i in range(tries):
+        try:
+            req = urllib.request.Request(url, headers={'Range': f'bytes={off}-{off + n - 1}',
+                                                       'User-Agent': 'drumsplit-stemgmd'})
+            with urllib.request.urlopen(req, timeout=120) as r:
+                data = r.read()
+            if len(data) == n:
+                return data
+            raise IOError(f'short read {len(data)}/{n}')
+        except Exception:
+            if i == tries - 1:
+                raise
+            time.sleep(2 ** i)
+
+
+def zenodo_disks():
+    files = {}
+    for rec in RECORDS:
+        with urllib.request.urlopen(f'https://zenodo.org/api/records/{rec}', timeout=60) as r:
+            for f in json.load(r)['files']:
+                files[f['key']] = (f['links']['self'], f['size'])
+    return [files[k] for k in DISKS]
+
+
+# ---------------------------------------------------------------- turn one performance into a training song
 def convert(files, out_dir):
     """files: {role: [local wav paths]} -> the training folder (see top). Returns seconds of audio."""
     import numpy as np
@@ -140,49 +279,80 @@ if modal:
     app = modal.App('drumsplit-stemgmd')
     vol = modal.Volume.from_name('drumsplit-train', create_if_missing=True)
     image = (modal.Image.debian_slim(python_version='3.11').apt_install('libsndfile1')
-             .uv_pip_install('huggingface_hub>=0.24', 'soundfile', 'numpy'))
+             .uv_pip_install('soundfile', 'numpy'))
+    INDEX = '/vol/stemgmd-index.json'
 
-    @app.function(image=image, timeout=1800)
-    def listing(repo: str = REPO):
-        from huggingface_hub import HfApi
-        files = [f for f in HfApi().list_repo_tree(repo, repo_type='dataset', recursive=True)
-                 if getattr(f, 'size', None) is not None]
-        return [(f.path, f.size) for f in files]
+    @app.function(image=image, volumes={'/vol': vol}, timeout=1800)
+    def index():
+        """The zip's file list (read once from Zenodo, then kept on the volume) and the pieces' addresses."""
+        import os
+        if os.path.exists(INDEX):
+            with open(INDEX) as f:
+                return json.load(f)
+        disks = zenodo_disks()
+        ents = [e for e in RemoteZip(disks).entries() if e['name'].startswith('StemGMD/audio/')]
+        idx = dict(disks=disks, entries=ents)
+        with open(INDEX, 'w') as f:
+            json.dump(idx, f)
+        vol.commit()
+        return idx
 
-    @app.function(image=image, volumes={'/vol': vol}, cpu=2, memory=4096, timeout=1800, max_containers=24)
-    def fetch_one(name: str, files: dict, repo: str = REPO):
+    def _fetch(rz, files, tmp):
+        from pathlib import Path
+        local = {}
+        for role, es in files.items():
+            for e in es:
+                p = Path(tmp) / e['name'].replace('/', '__')
+                p.write_bytes(rz.get(e))
+                local.setdefault(role, []).append(str(p))
+        return local
+
+    @app.function(image=image, volumes={'/vol': vol}, cpu=2, memory=4096, timeout=3600, max_containers=24)
+    def fetch_one(name: str, files: dict, disks: list, dest: str = DEST, with_mix: bool = False):
         import tempfile
         from pathlib import Path
-        from huggingface_hub import hf_hub_download
-        out = Path('/vol') / DEST / name
-        if all((out / f'{k}.flac').exists() for k in ROLE_ORDER + ('other_drums', 'perc_only')):
+        out = Path('/vol') / dest / name
+        if (out / 'other_drums.flac').exists():
             return f'have {name}'
+        rz = RemoteZip([tuple(d) for d in disks])
         with tempfile.TemporaryDirectory() as tmp:
-            local = {r: [hf_hub_download(repo, f, repo_type='dataset', local_dir=tmp) for f in fs]
-                     for r, fs in files.items()}
-            secs = convert(local, out)
+            secs = convert(_fetch(rz, files, tmp), out)
+        if with_mix:                                  # previews: the whole kit too, to listen to
+            import soundfile as sf
+            mix = sum(sf.read(str(out / f'{k}.flac'), dtype='float32')[0] for k in ROLE_ORDER)
+            sf.write(str(out / 'mix (all drums).flac'), mix, SR, subtype='PCM_24')
+            for k in ('other_drums', 'perc_only'):
+                (out / f'{k}.flac').unlink()
         vol.commit()
         return f'{name}: {secs:.0f} s'
 
     @app.local_entrypoint()
-    def main(action: str = 'scan', styles: str = ','.join(ROCKISH), kits: int = 3, limit: int = 0,
-             repo: str = REPO):
+    def main(action: str = 'scan', styles: str = ','.join(ROCKISH), kits: str = ','.join(KITS),
+             limit: int = 0):
         from collections import Counter
-        listed = listing.remote(repo)
-        sizes = dict(listed)
-        paths = [p for p, _ in listed]
-        names = Counter(PurePosixPath(p).name for p in paths if p.lower().endswith('.wav'))
-        print('file names (top):', dict(names.most_common(12)))
-        print('unmapped wav names:', sorted({n for n in names if stem_role(n) is None and not n.startswith('mix')}))
-        every = plan(paths, styles=None, kits=99)
-        print('performances x kits by style:', dict(Counter(style_of(n.split('__')[0].split('_', 2)[-1])
-                                                            for n, _ in every).most_common()))
+        idx = index.remote()
+        ents, disks = idx['entries'], idx['disks']
+        parsed = [parse_path(e['name']) for e in ents]
+        print(f"{len(ents)} audio files in the zip")
+        print('kits:', sorted({p[2] for p in parsed if p}))
+        print('instruments:', sorted({p[3] for p in parsed if p}))
+        print('performances by style:', dict(Counter(style_of(p[4]) for p in {(q[0], q[1], q[4]): q for q in parsed if q}.values()).most_common()))
         want = tuple(s.strip() for s in styles.split(',') if s.strip())
-        todo, size = plan(paths, styles=want, kits=kits, limit=limit, sizes=sizes)
-        print(f'{action}: {len(todo)} songs ({", ".join(want)}; {kits} kits each), {size / 1e9:.1f} GB to download')
-        if action != 'fetch':
-            print('nothing downloaded (scan). To fetch: --action fetch')
+        kit_arg = int(kits) if kits.isdigit() else tuple(k.strip().lower() for k in kits.split(',') if k.strip())
+        if action == 'preview':
+            todo = [t for t in plan(ents, styles=('rock', 'funk', 'soul', 'pop'), kits=('heavy', 'retro'))
+                    if '_beat_' in t[0]][:limit or 6]
+            print(f'preview: {len(todo)} grooves, {download_size(todo) / 1e6:.0f} MB to read from Zenodo')
+            for line in fetch_one.starmap([(n, f, disks, PREVIEW, True) for n, f in todo]):
+                print(line, flush=True)
+            print(f'done. To listen:  modal volume get drumsplit-train /{PREVIEW} ~/DrumSplits/StemGMD-preview')
             return
-        for line in fetch_one.starmap([(n, f, repo) for n, f in todo]):
+        todo = plan(ents, styles=want, kits=kit_arg, limit=limit)
+        print(f'{action}: {len(todo)} songs ({", ".join(want)}; kits {kits}), '
+              f'{download_size(todo) / 1e9:.1f} GB to read from Zenodo')
+        if action != 'fetch':
+            print('nothing downloaded (scan). To fetch: --action fetch   (or listen first: --action preview)')
+            return
+        for line in fetch_one.starmap([(n, f, disks) for n, f in todo]):
             print(line, flush=True)
         print(f'done: /{DEST} on the drumsplit-train volume. The next train/modal_train.py::prep reads it.')
