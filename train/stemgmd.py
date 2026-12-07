@@ -25,6 +25,9 @@ no rest.flac (no music: prep.py treats it as silence). Any /vol/trainset* folder
       modal volume get drumsplit-train /stemgmd-preview ~/DrumSplits/StemGMD-preview
   modal run train/stemgmd.py --action fetch                     # rock-ish styles on the rock-ish kits
   modal run train/stemgmd.py --action fetch --kits heavy,retro_rock --limit 20    # a small trial
+  modal run train/stemgmd.py --action livetest                  # live-drum TEST beats (StemGMD's held-out
+      takes over the rock test beats' guitars), straight onto the eval volume; then score them with
+      modal run eval/batch_eval.py ... --only live
 
 StemGMD's eval_session folders (its test takes) are never fetched for training.
 """
@@ -269,6 +272,60 @@ def convert(files, out_dir):
     return n / SR
 
 
+def pick_live(entries, n=8):
+    """Live-drum test takes: StemGMD's held-out eval_session grooves (never fetched for training), rock-ish,
+    at least 25 s, one take per performance, spread over the kits."""
+    todo = plan(entries, styles=('rock', 'punk', 'funk', 'pop', 'soul'), kits=10, eval_only=True)
+    secs = lambda files: max(e['usize'] for e in files['kick']) / (SR * 4)  # noqa: E731  16-bit stereo
+    todo = [t for t in todo if '_beat_' in t[0] and secs(t[1]) >= 25]
+    out, kits_used, perfs = [], {}, set()
+    for name, files in sorted(todo, key=lambda t: -secs(t[1])):
+        perf, kit = name.split('__')
+        if perf in perfs or kits_used.get(kit, 0) >= max(1, n // 8):
+            continue
+        out.append((name, files))
+        perfs.add(perf)
+        kits_used[kit] = kits_used.get(kit, 0) + 1
+        if len(out) == n:
+            break
+    return out
+
+
+def live_beat(stem_dir, music, out_dir, seconds=60):
+    """A test beat like eval/make_testset.py's: drums from a converted StemGMD take (stem_dir), music from a
+    rock test beat's rest.flac at the drums' loudness, the first `seconds`, the mix peaking at 0.9."""
+    import numpy as np
+    import soundfile as sf
+    from pathlib import Path
+    out = Path(out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    st = {k: sf.read(str(Path(stem_dir) / f'{k}.flac'), dtype='float32', always_2d=True)[0]
+          for k in ROLE_ORDER}
+    n = min(len(st['kick']), SR * seconds)
+    st = {k: v[:n] for k, v in st.items()}
+    m, _ = sf.read(str(music), dtype='float32', always_2d=True)
+    m = np.tile(m, (n // len(m) + 1, 1))[:n]
+    drums = sum(st.values())
+    rms = lambda x: float(np.sqrt((x ** 2).mean()) + 1e-9)  # noqa: E731
+    st['rest'] = m * (rms(drums) / rms(m))
+    st['other_drums'] = st['toms'] + st['cymbals']
+    st['perc_only'] = np.zeros_like(drums)
+    mix = drums + st['rest']
+    g = 0.9 / max(float(np.abs(mix).max()), 1e-9)
+    for k, v in st.items():
+        sf.write(str(out / f'{k}.flac'), v * g, SR, subtype='PCM_24')
+    sf.write(str(out / 'mix.flac'), mix * g, SR, subtype='PCM_24')
+    meta = dict(beat=out.name, start_s=0.0, seconds=round(n / SR, 1), sample_rate=SR, gain=round(g, 4),
+                roles=dict(kick=['kick'], snare=['snare'], hh=['hh'], other_drums=['toms', 'cymbals'],
+                           rest=['rest']))
+    (out / 'testcase.json').write_text(json.dumps(meta, indent=1))
+    (out / 'roles.json').write_text(json.dumps(dict(
+        roles=meta['roles'], test_only=True, genre='live', reviewed=True,
+        review_note=f"StemGMD eval_session take (held out, never trained on) over {Path(music).parent.name}'s "
+                    'music; CC BY 4.0, test only'), indent=1))
+    return n / SR
+
+
 # ---------------------------------------------------------------- Modal
 try:
     import modal
@@ -281,6 +338,7 @@ if modal:
     image = (modal.Image.debian_slim(python_version='3.11').apt_install('libsndfile1')
              .uv_pip_install('soundfile', 'numpy'))
     INDEX = '/vol/stemgmd-index.json'
+    eval_vol = modal.Volume.from_name('drumsplit-eval', create_if_missing=True)
 
     @app.function(image=image, volumes={'/vol': vol}, timeout=1800)
     def index():
@@ -326,6 +384,22 @@ if modal:
         vol.commit()
         return f'{name}: {secs:.0f} s'
 
+    @app.function(image=image, volumes={'/vol': vol, '/eval': eval_vol}, cpu=2, memory=4096, timeout=3600,
+                  max_containers=8)
+    def make_live(name: str, files: dict, disks: list, music_beat: str):
+        import tempfile
+        from pathlib import Path
+        dest = Path('/eval/testset') / f'{name} (live)'
+        if (dest / 'mix.flac').exists():
+            return f'have {dest.name}'
+        eval_vol.reload()
+        rz = RemoteZip([tuple(d) for d in disks])
+        with tempfile.TemporaryDirectory() as tmp:
+            convert(_fetch(rz, files, tmp), Path(tmp) / 'stems')
+            secs = live_beat(Path(tmp) / 'stems', Path('/eval/testset') / music_beat / 'rest.flac', dest)
+        eval_vol.commit()
+        return f'{dest.name}: {secs:.0f} s, music from {music_beat}'
+
     @app.local_entrypoint()
     def main(action: str = 'scan', styles: str = ','.join(ROCKISH), kits: str = ','.join(KITS),
              limit: int = 0):
@@ -339,6 +413,19 @@ if modal:
         print('performances by style:', dict(Counter(style_of(p[4]) for p in {(q[0], q[1], q[4]): q for q in parsed if q}.values()).most_common()))
         want = tuple(s.strip() for s in styles.split(',') if s.strip())
         kit_arg = int(kits) if kits.isdigit() else tuple(k.strip().lower() for k in kits.split(',') if k.strip())
+        if action == 'livetest':
+            rock = sorted(e.path.split('/')[-1] for e in eval_vol.listdir('/testset') if e.path.endswith('(rock)'))
+            if not rock:
+                raise SystemExit('No rock test beats on the eval volume yet: run batch_eval --only rock first')
+            todo = pick_live(ents, n=limit or 8)
+            print(f'live test: {len(todo)} held-out takes, {download_size(todo) / 1e6:.0f} MB to read from Zenodo')
+            jobs = [(n, f, disks, rock[i % len(rock)]) for i, (n, f) in enumerate(todo)]
+            for line in make_live.starmap(jobs):
+                print(line, flush=True)
+            print('done. Score them:  modal run eval/batch_eval.py --ckpt /runs/test-app/model_bs_roformer_test_app.ckpt '
+                  '--ckpt2 /runs/satyr-5/model_bs_roformer_ep_18_sdr_5.5479.ckpt --take kick=b,perc=b '
+                  '--only live --label best-of-both-live')
+            return
         if action == 'preview':
             todo = [t for t in plan(ents, styles=('rock', 'funk', 'soul', 'pop'), kits=('heavy', 'retro'))
                     if '_beat_' in t[0]][:limit or 6]

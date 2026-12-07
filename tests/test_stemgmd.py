@@ -105,6 +105,44 @@ class Convert(unittest.TestCase):
             od, _ = sf.read(str(t / 'out' / 'other_drums.flac'))
             self.assertGreater(np.abs(od[44100 * 5:44100 * 5 + 100]).max(), 0.1)
 
+    def test_live_test_beat(self):
+        import json
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            files = {}
+            for i, role in enumerate(('kick', 'snare', 'hh', 'toms', 'cymbals')):
+                p = t / f'{role}.wav'
+                p.write_bytes(wav_bytes(30, at=i + 1))
+                files[role] = [str(p)]
+            stemgmd.convert(files, t / 'stems')
+            music = t / 'rock' / 'rest.flac'
+            music.parent.mkdir()
+            sf.write(str(music), np.full((44100 * 7, 2), 0.05, np.float32), 44100)
+            secs = stemgmd.live_beat(t / 'stems', music, t / 'beat (live)', seconds=20)
+            self.assertAlmostEqual(secs, 20, places=1)
+            out = t / 'beat (live)'
+            for k in ('mix', 'kick', 'snare', 'hh', 'toms', 'cymbals', 'other_drums', 'perc_only', 'rest'):
+                self.assertTrue((out / f'{k}.flac').exists(), k)
+            mix, _ = sf.read(str(out / 'mix.flac'))
+            parts = sum(sf.read(str(out / f'{k}.flac'))[0] for k in ('kick', 'snare', 'hh', 'other_drums', 'rest'))
+            np.testing.assert_allclose(mix, parts, atol=1e-4)            # the answer key adds up to the mix
+            self.assertLessEqual(np.abs(mix).max(), 0.9 + 1e-4)
+            self.assertTrue(json.loads((out / 'roles.json').read_text())['test_only'])
+
+
+class LivePick(unittest.TestCase):
+    def test_only_held_out_long_beats_one_per_kit(self):
+        ents = []
+        for i, perf in enumerate(('1_rock-a_100_beat_4-4', '2_funk-b_95_beat_4-4', '3_rock-c_90_fill_4-4')):
+            for kit in ('heavy', 'socal', 'roots'):
+                for sess, secs in (('eval_session', 40 - i), ('session1', 60)):
+                    ents += [dict(name=f'StemGMD/audio/drummer1/{sess}/{kit}/{inst}/{perf}.wav', csize=1,
+                                  usize=int(secs * 44100 * 4)) for inst in ('kick', 'snare', 'hihat_closed')]
+        got = stemgmd.pick_live(ents, n=8)
+        self.assertEqual(len(got), 2)                                    # 2 eval beats (the fill is out)
+        self.assertTrue(all('eval_session' in n and '_beat_' in n for n, _ in got))
+        self.assertEqual(len({n.split('__')[1] for n, _ in got}), 2)     # different kits
+
 
 if __name__ == '__main__':
     unittest.main()
