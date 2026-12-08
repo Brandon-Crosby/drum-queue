@@ -35,7 +35,7 @@ const MIX_LABEL = { htdemucs_ft: 'Demucs', bs_roformer_4stem: 'BS-RoFormer' };
 let MIX = '';
 try { MIX = localStorage.getItem('dsMix') || ''; } catch (_) {}
 // ...and stage 2 (drums -> kick/snare/perc/hats): the site's own model first, then the ones to A/B.
-const KIT_LABEL = { 'helyx-10': 'Helyx-10', 'test-app': 'test-app', 'best-of-both': 'Best of both (satyr-5 kick + test-app)' };
+const KIT_LABEL = { 'helyx-10': 'Helyx-10', 'test-app': 'test-app', 'best-of-both': 'Best of both (test-app + satyr-5 perc)' };
 let KIT = '';
 try { KIT = localStorage.getItem('dsKit') || ''; } catch (_) {}
 function pick(label, aria, choices, names, value, save) {
@@ -216,7 +216,7 @@ const MIX_LOG = {
 };
 const KIT_LOG = {
   'best-of-both': ['Two drum models · each kit piece from the one that does it best',
-                   'Kick and percussion from one model, snare and hats from the other'],
+                   'Percussion from one model, kick, snare and hats from the other'],
   'helyx-10': ['Helyx-10 drum model · kick · snare · percussion · hi-hat'],
   'test-app': ['test-app drum model · one stem per kit piece'],
 };

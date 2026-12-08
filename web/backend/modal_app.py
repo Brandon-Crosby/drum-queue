@@ -30,7 +30,7 @@ HELYX_RUN = 'runs/helyx-4'     # kit model: this run's last_mdx23c.ckpt on the d
 # and to try a new model there first:  DRUMSPLIT_HELYX=runs/helyx-6 (same command).
 # A checkpoint file works too (Satyr, test-app): DRUMSPLIT_HELYX=runs/test-app/model_bs_roformer_test_app.ckpt
 # Best of both (kitcombo.py): a second model and the stems taken from it, e.g.
-#   DRUMSPLIT_HELYX2=runs/satyr-5/model_bs_roformer_ep_18_sdr_5.5479.ckpt DRUMSPLIT_TAKE=kick=b,perc=b
+#   DRUMSPLIT_HELYX2=runs/satyr-5/model_bs_roformer_ep_18_sdr_5.5479.ckpt DRUMSPLIT_TAKE=perc=b
 # Stage 1 the same way: DRUMSPLIT_MIX=bs_roformer_4stem (engine.MIX_MODELS; band-split, MIT) - A/B on staging first.
 # Both are baked into the containers' environment, so code running in the cloud resolves the same names.
 STAGE = os.environ.get('DRUMSPLIT_STAGE', '').strip()
@@ -55,7 +55,9 @@ KIT_OPTIONS = {
     'helyx-10': ('runs/helyx-10', '', ''),
     'test-app': ('runs/test-app/model_bs_roformer_test_app.ckpt', '', ''),
     'best-of-both': ('runs/test-app/model_bs_roformer_test_app.ckpt',
-                     'runs/satyr-5/model_bs_roformer_ep_18_sdr_5.5479.ckpt', 'kick=b,perc=b'),
+                     'runs/satyr-5/model_bs_roformer_ep_18_sdr_5.5479.ckpt', 'perc=b'),
+    # v2 (Dec 7, 2026): only perc from satyr-5. Its kick dropped live kicks (Motown kit: 6 of 89 found; live
+    # drums 78% of kicks) where test-app's found 100%; on Brando's 24 beats the two kicks score the same.
 }
 KITS_DIR = '/models/kits'
 
