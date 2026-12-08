@@ -58,7 +58,7 @@ test('team split shows the row and starts a split with the picked models', async
   assert.equal(btn.textContent, 'Split again');
   btn.click();
   await until(() => posts.length && w.location.hash === '#' + NEW, 'the new split to start');
-  assert.deepEqual(posts, [[`/api/jobs/${ID}/redo`, {token:'', team:'team-code-123', mix:'bs_roformer_4stem', kit:'helyx-10'}]]);
+  assert.deepEqual(posts, [[`/api/jobs/${ID}/redo`, {team:'team-code-123', mix:'bs_roformer_4stem', kit:'helyx-10'}]]);
   assert.equal(w.location.hash, '#' + NEW);
   const recent = JSON.parse(w.localStorage.getItem('ds_recent'));
   assert.deepEqual(recent.map(r => [r.id, r.setup]), [[NEW, 'BS-RoFormer + Helyx-10'], [ID, 'Demucs + Best of both']]);

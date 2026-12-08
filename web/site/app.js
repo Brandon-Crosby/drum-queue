@@ -390,18 +390,16 @@ async function buildRedo(id, j) {
   label(); box.append(' ', b, note); box.hidden = false;
   b.onclick = async () => {
     note.textContent = ''; b.disabled = true; b.textContent = 'Starting…';
-    tsUnpark();
     const fail = msg => { note.textContent = ' ' + msg; b.disabled = false; label(); };
-    if (!(await waitToken())) return fail('Finish the "verify you are human" check at the top of the page, then try again.');
-    const fd = new FormData(); fd.append('token', tsToken); fd.append('team', TEAM); fd.append('mix', m); fd.append('kit', k);
+    // no bot check: the server only takes this with the team code, and nothing is uploaded
+    const fd = new FormData(); fd.append('team', TEAM); fd.append('mix', m); fd.append('kit', k);
     try {
       const r = await fetch(`/api/jobs/${id}/redo`, { method: 'POST', body: fd });
       const x = await r.json().catch(() => ({}));
-      if (!r.ok) { resetTurnstile(); return fail(x.error || "Couldn't start the new split. Please try again."); }
-      tsPark();
+      if (!r.ok) return fail(x.error || "Couldn't start the new split. Please try again.");
       if (!store.get().some(e => e.id === id)) store.add(id, j.name, setupName(j.mix, j.kit));
       store.add(x.id, j.name, setupName(m, k)); location.hash = x.id;
-    } catch (_) { resetTurnstile(); fail('Lost connection. Please try again.'); }
+    } catch (_) { fail('Lost connection. Please try again.'); }
   };
 }
 // ---------- one-shots: one pad per sound, tap to hear, download one or the whole kit

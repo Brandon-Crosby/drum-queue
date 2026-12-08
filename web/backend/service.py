@@ -357,7 +357,7 @@ def create_app(root, store, submit, settings=None, refresh=lambda: None, cancel=
         return None
 
     @app.post('/api/jobs/{jid}/redo')
-    def redo_job(request: Request, jid: str, token: str = Form(''), team: str = Form(''),
+    def redo_job(request: Request, jid: str, team: str = Form(''),
                  mix: str = Form(''), kit: str = Form('')):
         """Team only: split a kept upload again with other models, to compare setups on the same song.
         Public uploads are deleted after splitting, so only team splits can be redone."""
@@ -370,10 +370,8 @@ def create_app(root, store, submit, settings=None, refresh=lambda: None, cancel=
         src = kept_upload(jid)
         if not src:
             raise HTTPException(404, "The original upload for this split wasn't kept, so it can't be split again.")
-        ok, why = verify_turnstile(S.turnstile_secret, token)
-        if not ok:
-            bump(store, f'stats:{today()}:api', bot_blocked=1)
-            raise HTTPException(403, f'Bot check failed. Refresh the page and try again. ({why})')
+        # No bot check here: the team code is the gate (a long secret), nothing is uploaded, and the
+        # check's box sits at the top of the page, far from this button.
         new = uuid.uuid4().hex[:16]
         d = root / 'jobs' / new / 'input'
         d.mkdir(parents=True)

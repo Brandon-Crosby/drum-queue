@@ -63,6 +63,12 @@ class SplitAgainTests(Base):
         j = self.store.get(f'job:{new}')
         self.assertEqual((j['mix'], j['kit']), ('htdemucs_ft', 'best-of-both'))
 
+    def test_no_bot_check(self):
+        # the bot check is on, but Split again doesn't use it: the team code is the gate
+        jid = self.split()
+        with patch.object(service, 'verify_turnstile', return_value=(False, 'missing-input-response')):
+            self.assertEqual(self.redo(jid).status_code, 200)
+
     def test_needs_the_team_code(self):
         jid = self.split()
         self.assertEqual(self.redo(jid, team='').status_code, 403)
