@@ -14,7 +14,7 @@ let LIM = { left: 1, max_mb: 30, max_minutes: 8 }, tsWidget = null, tsToken = ''
 
 const store = {
   get() { try { return JSON.parse(localStorage.getItem('ds_recent') || '[]'); } catch (_) { return []; } },
-  add(id, name) { try { const r = this.get().filter(x => x.id !== id); r.unshift({ id, name, t: Date.now() }); localStorage.setItem('ds_recent', JSON.stringify(r.slice(0, 6))); } catch (_) {} },
+  add(id, name, setup) { try { const r = this.get().filter(x => x.id !== id); r.unshift({ id, name, setup, t: Date.now() }); localStorage.setItem('ds_recent', JSON.stringify(r.slice(0, 10))); } catch (_) {} },
 };
 
 function showMsg(text) { const m = $('#msg'); m.replaceChildren(); if (text) m.append(el('div', 'msg err', text)); }
@@ -47,6 +47,8 @@ function pick(label, aria, choices, names, value, save) {
   w.append(sel);
   return w;
 }
+// "Demucs + Best of both": how a team split's two models read in the recent list and the split-again row.
+function setupName(mix, kit) { return [MIX_LABEL[mix] || mix, (KIT_LABEL[kit] || kit || '').replace(/ \(.*\)$/, '')].filter(Boolean).join(' + '); }
 function teamBadge() {
   const b = document.createElement('div'); b.className = 'teambadge';
   b.append('Team mode: your splits are kept for testing');
@@ -74,7 +76,7 @@ function renderRecent() {
   const box = $('#recent'); box.replaceChildren();
   if (!r.length) return;
   box.append('Your splits from today: ');
-  r.forEach((x, i) => { const a = el('a', null, x.name.replace(/\.[a-z0-9]{2,4}$/i, '')); a.href = '#' + x.id; a.title = x.name; box.append(i ? ' · ' : '', a); });
+  r.forEach((x, i) => { const a = el('a', null, x.name.replace(/\.[a-z0-9]{2,4}$/i, '') + (x.setup ? ` (${x.setup})` : '')); a.href = '#' + x.id; a.title = x.name + (x.setup ? ' · ' + x.setup : ''); box.append(i ? ' · ' : '', a); });
 }
 
 async function loadLimits() {
@@ -183,7 +185,7 @@ async function start(f) {
     if (x.status === 200) tsPark(); else resetTurnstile();
     if (x.status !== 200) { $('#job').style.display = 'none'; showMsg(d.error || 'Upload failed. Please try again.'); loadLimits(); return; }
     if (TEAM && !d.team) showMsg("That team code wasn't recognized, so this split won't be kept.");
-    store.add(d.id, f.name); location.hash = d.id; loadLimits();
+    store.add(d.id, f.name, d.team ? setupName(MIX, KIT) : ''); location.hash = d.id; loadLimits();
   };
   x.onerror = () => { busy = false; resetTurnstile(); $('#job').style.display = 'none'; showMsg('Upload failed. Check your connection and try again.'); };
   x.send(fd);
@@ -275,7 +277,7 @@ async function poll(id) {
   const live = j.status === 'queued' || j.status === 'running';
   $('#cancelrow').hidden = !live;
   if (j.status === 'done' || j.status === 'error') tsUnpark();
-  if (j.status === 'done') return showResult(id, j);
+  if (j.status === 'done') { buildRedo(id, j); return showResult(id, j); }
   if (j.status === 'error') { $('#steps').hidden = true; $('#log').hidden = true; showMsg(j.error || 'Something went wrong.'); loadLimits(); return; }
   showMsg(''); const k = stepOf(j); setStep(k); logTick(j, k);
   $('#jmeta').textContent = mmss(Date.now() / 1000 - j.created) + etaText(j);
@@ -330,6 +332,39 @@ function showResult(id, j) {
   $('#expire').textContent = `These files are deleted in about ${Math.max(1, Math.round(left / 3600))} hours. Bookmark this page to come back.` + (j.note ? ' ' + j.note : '');
   buildMixer(id, j);
   buildShots(id, j);
+}
+// ---------- team: split the same song again with other models, to compare setups (Demucs vs BS-RoFormer,
+// Helyx vs test-app...). The server keeps team uploads, so nothing is uploaded twice. Each take gets its
+// own page; the recent list under the drop box links them all, labelled with their setup.
+let CHOICES = null;
+async function buildRedo(id, j) {
+  const box = $('#redo'); box.replaceChildren(); box.hidden = true;
+  if (!TEAM || !(j.mix || j.kit)) return;
+  const d = await (CHOICES = CHOICES || fetch('/api/mixes').then(r => r.json()).catch(() => ({})));
+  const mixes = d.choices || [], kits = d.kits || [];
+  if (current !== id || (mixes.length < 2 && kits.length < 2)) return;
+  let m = mixes.includes(j.mix) ? j.mix : mixes[0], k = kits.includes(j.kit) ? j.kit : (kits[0] || '');
+  const b = el('button', 'btn', ''), note = el('span', 'redonote');
+  const label = () => { b.textContent = m === j.mix && k === j.kit ? 'Split again (same setup)' : 'Split again'; };
+  box.append(el('b', null, 'Compare models:'), ' split this song again with');
+  if (mixes.length >= 2) box.append(pick(' ', 'Model that pulls the drums out of the song', mixes, MIX_LABEL, m, v => { m = v; label(); }));
+  if (kits.length >= 2) box.append(pick(' + ', 'Model that splits the drums into kick, snare, percussion and hats', kits, KIT_LABEL, k, v => { k = v; label(); }));
+  label(); box.append(' ', b, note); box.hidden = false;
+  b.onclick = async () => {
+    note.textContent = ''; b.disabled = true; b.textContent = 'Starting…';
+    tsUnpark();
+    const fail = msg => { note.textContent = ' ' + msg; b.disabled = false; label(); };
+    if (!(await waitToken())) return fail('Finish the "verify you are human" check at the top of the page, then try again.');
+    const fd = new FormData(); fd.append('token', tsToken); fd.append('team', TEAM); fd.append('mix', m); fd.append('kit', k);
+    try {
+      const r = await fetch(`/api/jobs/${id}/redo`, { method: 'POST', body: fd });
+      const x = await r.json().catch(() => ({}));
+      if (!r.ok) { resetTurnstile(); return fail(x.error || "Couldn't start the new split. Please try again."); }
+      tsPark();
+      if (!store.get().some(e => e.id === id)) store.add(id, j.name, setupName(j.mix, j.kit));
+      store.add(x.id, j.name, setupName(m, k)); location.hash = x.id;
+    } catch (_) { resetTurnstile(); fail('Lost connection. Please try again.'); }
+  };
 }
 // ---------- one-shots: one pad per sound, tap to hear, download one or the whole kit
 let shotAudio = null;
