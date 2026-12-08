@@ -277,7 +277,7 @@ async function poll(id) {
   const live = j.status === 'queued' || j.status === 'running';
   $('#cancelrow').hidden = !live;
   if (j.status === 'done' || j.status === 'error') tsUnpark();
-  if (j.status === 'done') { buildRedo(id, j); return showResult(id, j); }
+  if (j.status === 'done') { buildRedo(id, j); buildTakes(id, j); return showResult(id, j); }
   if (j.status === 'error') { $('#steps').hidden = true; $('#log').hidden = true; showMsg(j.error || 'Something went wrong.'); loadLimits(); return; }
   showMsg(''); const k = stepOf(j); setStep(k); logTick(j, k);
   $('#jmeta').textContent = mmss(Date.now() / 1000 - j.created) + etaText(j);
@@ -337,6 +337,44 @@ function showResult(id, j) {
 // Helyx vs test-app...). The server keeps team uploads, so nothing is uploaded twice. Each take gets its
 // own page; the recent list under the drop box links them all, labelled with their setup.
 let CHOICES = null;
+// Takes of this song: every split of it still up (the server finds teammates' and other devices' too,
+// plus this device's recent list for one still splitting). Switching keeps the play position, mutes and
+// solos, and keeps playing, so two takes can be A/B'd by ear.
+let CARRY = null;
+async function buildTakes(id, j) {
+  const box = $('#takes'); box.replaceChildren(); box.hidden = true;
+  if (!TEAM || !(j.mix || j.kit)) return;
+  let takes = [];
+  try {
+    const fd = new FormData(); fd.append('team', TEAM);
+    const r = await fetch(`/api/jobs/${id}/takes`, { method: 'POST', body: fd });
+    if (r.ok) takes = (await r.json()).takes || [];
+  } catch (_) {}
+  if (current !== id) return;
+  const seen = new Set(takes.map(t => t.id));
+  for (const x of store.get()) if (!seen.has(x.id) && x.name === j.name && x.setup && Date.now() - x.t < 24 * 3600e3)
+    takes.push({ id: x.id, setup: x.setup, created: x.t / 1000 });
+  if (!takes.some(t => t.id === id)) takes.push({ id, mix: j.mix, kit: j.kit, created: j.created });
+  if (takes.length < 2) return;
+  takes.sort((a, b) => (a.created || 0) - (b.created || 0));
+  box.append(el('b', null, 'Takes of this song:'));
+  for (const t of takes) {
+    const name = t.setup || setupName(t.mix, t.kit);
+    const when = t.created ? new Date(t.created * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : '';
+    const live = t.status === 'queued' || t.status === 'running';
+    const b = el('button', 'btn take' + (t.id === id ? ' on' : ''), name + (live ? ' (splitting…)' : ''));
+    b.type = 'button'; b.title = name + (when ? ' · split at ' + when : '');
+    if (t.id === id) { b.setAttribute('aria-current', 'true'); b.disabled = true; }
+    b.onclick = () => {
+      if (MX) CARRY = { name: j.name, off: pos(), playing: MX.playing,
+        tracks: Object.fromEntries(MX.tracks.map(x => [x.x.stem, { mute: x.mute, solo: x.solo }])) };
+      if (!store.get().some(e => e.id === id)) store.add(id, j.name, setupName(j.mix, j.kit));
+      location.hash = t.id;
+    };
+    box.append(' ', b);
+  }
+  box.hidden = false;
+}
 async function buildRedo(id, j) {
   const box = $('#redo'); box.replaceChildren(); box.hidden = true;
   if (!TEAM || !(j.mix || j.kit)) return;
@@ -586,11 +624,17 @@ async function buildMixer(id, j) {
       MX.tracks.push(t);
     }
   }
+  const carry = CARRY && CARRY.name === j.name ? CARRY : null; CARRY = null;
+  if (carry) {                                    // switched from another take of this song: same spot, same mutes
+    for (const t of MX.tracks) { const c = carry.tracks[t.x.stem]; if (c) { t.mute = c.mute; t.solo = c.solo; } }
+    MX.off = carry.off;
+  }
   apply(false); draw();
-  await Promise.allSettled(me.tracks.filter(t => t.x.group === 'kit').map(t => loadTrack(t, me)));
+  await Promise.allSettled(me.tracks.filter(t => carry ? gainOn(t) : t.x.group === 'kit').map(t => loadTrack(t, me)));
   if (MX !== me) return;
   MX.len = Math.max(MX.len, ...MX.tracks.filter(t => t.buf).map(t => t.buf.duration));
   MX.ready = me.tracks.some(t => t.buf); apply(false); draw();
+  if (carry && carry.playing && MX.ready) play();
 }
 $('#play').onclick = () => { if (!MX) return; if (MX.playing) stopMixer(true); else play(); };
 $('#stop').onclick = () => { stopMixer(false); stopShot(); };

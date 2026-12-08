@@ -378,3 +378,7 @@ body:not(.home) .foot{margin-top:clamp(80px,10vw,140px)}
 .redo{margin-top:14px;padding:10px 12px;border-radius:8px;background:#1f3a2a;color:#cfe9d8;font-size:13.5px;line-height:2}
 .redo select{font:inherit;color:#1f3a2a;background:#cfe9d8;border:0;border-radius:4px;padding:1px 4px;margin-left:2px}
 .redo .btn{margin-left:4px}.redo .redonote{color:#ffd2c2}
+/* team only: switch between takes (splits with other models) of the same song */
+.takes{margin-bottom:12px;padding:8px 12px;border-radius:8px;background:#1f3a2a;color:#cfe9d8;font-size:13.5px;line-height:2.2}
+.takes .take{margin-left:4px;font-size:13px;padding:3px 10px}
+.takes .take.on{background:#cfe9d8;color:#1f3a2a;opacity:1;cursor:default}

@@ -3,6 +3,7 @@ injected, so the same code runs locally (local_dev.py) and on Modal (modal_app.p
 
   POST /api/jobs                       upload a song -> {id}
   POST /api/jobs/{id}/redo             team only: split the same upload again with other models -> {id}
+  POST /api/jobs/{id}/takes            team only: every split of the same song still up -> {takes: [...]}
   GET  /api/jobs/{id}                  status, stage, stems
   POST /api/jobs/{id}/cancel           stop a split; it doesn't count toward the daily limit
   GET  /api/jobs/{id}/files/{name}     a stem (?dl=1 to download) or preview/<name>
@@ -382,6 +383,29 @@ def create_app(root, store, submit, settings=None, refresh=lambda: None, cancel=
               visitor_key(request, S.salt, trusted), True, mix, kit, redo_of=jid)
         return {'id': new, 'team': True}
 
+    @app.post('/api/jobs/{jid}/takes')
+    def song_takes(jid: str, team: str = Form('')):
+        """Team only: every split of the same song whose page is still up (any device, any teammate), so the
+        page can switch between takes (Demucs vs BS-RoFormer, Helyx vs Best of both...). Found through
+        the kept copies in team/<date> <id> <song>/, which keep_team names after the song."""
+        j = job_or_404(jid)
+        if not is_team_code(team) or not j.get('team'):
+            raise HTTPException(403, 'Only team splits have takes.')
+        refresh()
+        song = kept_song(j.get('name'))
+        ids = {jid, j.get('redo_of')}
+        for d in (root / 'team').iterdir() if (root / 'team').exists() else []:
+            parts = d.name.split(' ', 2)
+            if len(parts) == 3 and parts[2] == song and JOB_ID.match(parts[1]):
+                ids.add(parts[1])
+        takes = []
+        for i in filter(None, ids):
+            t = store.get(f'job:{i}')
+            if t and t.get('team') and t.get('name') == j.get('name') and (i == jid or t.get('status') != 'error'):
+                takes.append({'id': i, 'mix': t.get('mix'), 'kit': t.get('kit'), 'status': t.get('status'),
+                              'created': t.get('created')})
+        return {'takes': sorted(takes, key=lambda t: t['created'] or 0)}
+
     def job_or_404(jid):
         if not JOB_ID.match(jid):
             raise HTTPException(404)
@@ -594,13 +618,17 @@ def run_job(jid, root, store, models, mix_model='htdemucs_ft', max_seconds=None,
         shutil.rmtree(root / 'jobs' / jid / 'input', ignore_errors=True)   # never keep a visitor's upload
 
 
+def kept_song(name):
+    """The song part of a kept team split's folder name (team/<date> <id> <song>)."""
+    return re.sub(r'[\x00-\x1f/\\]', '_', Path(name or 'song').stem)[:80]
+
+
 def keep_team(root, store, jid):
     """A team split: copy the upload and every output to team/<date> <id> <song>/ with job.json.
     The hourly cleanup only looks in jobs/, so these stay until someone deletes them."""
     try:
         j = store.get(f'job:{jid}') or {}
-        song = re.sub(r'[\x00-\x1f/\\]', '_', Path(j.get('name') or 'song').stem)[:80]
-        dest = Path(root) / 'team' / f"{today()} {jid} {song}"
+        dest = Path(root) / 'team' / f"{today()} {jid} {kept_song(j.get('name'))}"
         dest.mkdir(parents=True, exist_ok=True)
         for sub in ('input', 'out'):
             src = Path(root) / 'jobs' / jid / sub
