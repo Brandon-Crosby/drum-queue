@@ -48,7 +48,7 @@ async function open(team, withTakes = false) {
 test('team split shows the row and starts a split with the picked models', async () => {
   const {w, errors, posts} = await open(true);
   const box = w.document.querySelector('#redo');
-  assert.equal(box.hidden, false);
+  await until(() => !box.hidden, 'the split-again row');
   const [mix, kit] = box.querySelectorAll('select');
   assert.equal(mix.value, 'htdemucs_ft'); assert.equal(kit.value, 'best-of-both');
   const btn = box.querySelector('button');
@@ -57,7 +57,7 @@ test('team split shows the row and starts a split with the picked models', async
   kit.value = 'helyx-10'; kit.onchange();
   assert.equal(btn.textContent, 'Split again');
   btn.click();
-  for (let i = 0; i < 5; i++) await new Promise(r => setImmediate(r));
+  await until(() => posts.length && w.location.hash === '#' + NEW, 'the new split to start');
   assert.deepEqual(posts, [[`/api/jobs/${ID}/redo`, {token:'', team:'team-code-123', mix:'bs_roformer_4stem', kit:'helyx-10'}]]);
   assert.equal(w.location.hash, '#' + NEW);
   const recent = JSON.parse(w.localStorage.getItem('ds_recent'));
@@ -72,19 +72,27 @@ test('public split has no row', async () => {
 });
 
 const settle = async () => { for (let i = 0; i < 8; i++) await new Promise(r => setImmediate(r)); };
+// Wait for the page to get somewhere (CI machines are slower than a fixed number of ticks).
+async function until(ok, what, ms = 5000) {
+  for (const end = Date.now() + ms; Date.now() < end; await new Promise(r => setTimeout(r, 10))) if (ok()) return;
+  assert.fail('timed out waiting for ' + what);
+}
 
 test('takes row switches to the other take, keeping position, mutes and playback', async () => {
   const {w, errors, sources} = await open(true, true);
   const d = w.document, box = d.querySelector('#takes');
-  assert.equal(box.hidden, false);
+  await until(() => !box.hidden && d.querySelector('[aria-label="Mute bass"]'), 'the takes row and mixer');
   const btns = [...box.querySelectorAll('button')];
   assert.deepEqual(btns.map(b => b.textContent), ['Demucs + Best of both', 'BS-RoFormer + Best of both']);
   assert.equal(btns[0].disabled, true, 'the take on screen is marked, not clickable');
   d.querySelector('[aria-label="Mute bass"]').click();                 // bass on in this take
-  d.querySelector('#play').click(); await settle();
+  d.querySelector('#play').click();
+  await until(() => d.querySelector('#play').textContent === '❚❚ Pause', 'playback to start');
   w.audioContext.currentTime = 5;
-  btns[1].click(); await settle();
+  btns[1].click();
   assert.equal(w.location.hash, '#' + NEW);
+  await until(() => d.querySelector('#takes [aria-current]')?.textContent === 'BS-RoFormer + Best of both'
+    && d.querySelector('#play').textContent === '❚❚ Pause', 'the other take to load and play');
   assert.match(d.querySelector('#jname').textContent, /BS-RoFormer/);
   assert.equal(d.querySelector('[aria-label="Mute bass"]').getAttribute('aria-pressed'), 'false', 'bass stays on');
   assert.equal(d.querySelector('#play').textContent, '❚❚ Pause', 'keeps playing');
