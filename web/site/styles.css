@@ -382,3 +382,14 @@ body:not(.home) .foot{margin-top:clamp(80px,10vw,140px)}
 .takes{margin-bottom:12px;padding:8px 12px;border-radius:8px;background:#1f3a2a;color:#cfe9d8;font-size:13.5px;line-height:2.2}
 .takes .take{margin-left:4px;font-size:13px;padding:3px 10px}
 .takes .take.on{background:#cfe9d8;color:#1f3a2a;opacity:1;cursor:default}
+/* team only: album kits (up to 20 songs, one kit sorted by sound) */
+#albumv .aname{display:flex;gap:10px;align-items:center;margin:6px 0 4px;font-size:14px}
+#albumv .aname input{flex:1;max-width:420px;font:inherit;padding:6px 10px;border:1px solid currentColor;border-radius:6px;background:transparent;color:inherit}
+#albumv .anote,#albumv .ahint{font-size:13px;opacity:.75;margin:6px 0}
+.asongs{list-style:decimal;padding-left:26px;margin:10px 0}
+.asongs li{padding:5px 0;border-bottom:1px solid rgba(127,127,127,.18);font-size:14px}
+.asongs li .an{font-weight:600;margin-right:10px}
+.asongs li .as{opacity:.75;font-size:13px}
+.asongs li.ok .as{opacity:1}.asongs li.bad .as{color:#c0472b;opacity:1}
+#azip.off{opacity:.45;pointer-events:none}
+.albumback{display:inline-block;margin-bottom:10px;font-size:13.5px}
