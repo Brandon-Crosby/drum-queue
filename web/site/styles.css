@@ -374,3 +374,7 @@ body:not(.home) .foot{margin-top:clamp(80px,10vw,140px)}
 .dial-face:has(input:disabled){opacity:.35}
 .tone-dial output{font-variant-numeric:tabular-nums;color:var(--mute)}
 @media(max-width:540px){.trk{grid-template-columns:48px 28px 28px minmax(0,1fr) 40px 32px;gap:4px}.preview-sound{gap:12px}.sound-hint{flex-basis:100%}.tone-knobs{gap:12px}.stem-tone{padding:12px}.tone-heading{gap:10px}}
+/* team only: split the same song again with other models */
+.redo{margin-top:14px;padding:10px 12px;border-radius:8px;background:#1f3a2a;color:#cfe9d8;font-size:13.5px;line-height:2}
+.redo select{font:inherit;color:#1f3a2a;background:#cfe9d8;border:0;border-radius:4px;padding:1px 4px;margin-left:2px}
+.redo .btn{margin-left:4px}.redo .redonote{color:#ffd2c2}

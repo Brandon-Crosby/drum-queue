@@ -1,0 +1,65 @@
+// Team mode: a finished split offers "split this song again with" other models; the public never sees it.
+const {test} = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const {JSDOM, VirtualConsole} = require('jsdom');
+const dist = process.env.DS_UI_DIST;
+assert.ok(dist, 'Set DS_UI_DIST to the extracted desktop package web/dist');
+const html = fs.readFileSync(path.join(dist, 'index.html'), 'utf8');
+const script = fs.readFileSync(path.join(dist, 'app.js'), 'utf8');
+const ID = '0123456789abcdef', NEW = 'fedcba9876543210';
+
+async function open(team) {
+  const errors = [], posts = [];
+  const vc = new VirtualConsole(); vc.on('jsdomError', e => errors.push(e.message));
+  const dom = new JSDOM(html, {url: `http://localhost/#${ID}`, runScripts: 'outside-only', virtualConsole: vc});
+  const w = dom.window;
+  w.HTMLElement.prototype.scrollIntoView = function () {};
+  w.scrollTo = () => {};
+  w.SITE = {};
+  w.requestAnimationFrame = () => 1; w.cancelAnimationFrame = () => {};
+  w.HTMLCanvasElement.prototype.getContext = () => ({clearRect(){}, drawImage(){}, fillRect(){}});
+  w.AudioContext = class { constructor() {this.currentTime = 0; this.destination = {};}
+    resume() {return Promise.resolve();} createGain() {return {connect(){}, disconnect(){}, gain:{setValueAtTime(){}, setTargetAtTime(){}}};}
+    async decodeAudioData() {return {duration:12, getChannelData:()=>new Float32Array(1000)};} };
+  if (team) w.localStorage.setItem('dsTeam', 'team-code-123');
+  const job = {status:'done', name:'4th quarter.wav', duration:12, expires:Date.now()/1000+3600, stems:[], shots:[],
+    ...(team ? {mix:'htdemucs_ft', kit:'best-of-both'} : {})};
+  w.fetch = async (url, opt) => {
+    if (opt && opt.method === 'POST') { posts.push([url, Object.fromEntries(opt.body.entries())]); return {ok:true, json:async()=>({id:NEW, team:true})}; }
+    const body = url === '/api/limits' ? {left:3, per_day:3, max_minutes:8, max_mb:50}
+      : url === '/api/mixes' ? {choices:['htdemucs_ft', 'bs_roformer_4stem'], kits:['best-of-both', 'helyx-10', 'test-app']}
+      : url.startsWith('/api/jobs/') ? job : {};
+    return {ok:true, json:async()=>body, arrayBuffer:async()=>new ArrayBuffer(8)};
+  };
+  w.eval(script);
+  for (let i = 0; i < 5; i++) await new Promise(r => setImmediate(r));
+  return {w, errors, posts};
+}
+
+test('team split shows the row and starts a split with the picked models', async () => {
+  const {w, errors, posts} = await open(true);
+  const box = w.document.querySelector('#redo');
+  assert.equal(box.hidden, false);
+  const [mix, kit] = box.querySelectorAll('select');
+  assert.equal(mix.value, 'htdemucs_ft'); assert.equal(kit.value, 'best-of-both');
+  const btn = box.querySelector('button');
+  assert.equal(btn.textContent, 'Split again (same setup)');
+  mix.value = 'bs_roformer_4stem'; mix.onchange();
+  kit.value = 'helyx-10'; kit.onchange();
+  assert.equal(btn.textContent, 'Split again');
+  btn.click();
+  for (let i = 0; i < 5; i++) await new Promise(r => setImmediate(r));
+  assert.deepEqual(posts, [[`/api/jobs/${ID}/redo`, {token:'', team:'team-code-123', mix:'bs_roformer_4stem', kit:'helyx-10'}]]);
+  assert.equal(w.location.hash, '#' + NEW);
+  const recent = JSON.parse(w.localStorage.getItem('ds_recent'));
+  assert.deepEqual(recent.map(r => [r.id, r.setup]), [[NEW, 'BS-RoFormer + Helyx-10'], [ID, 'Demucs + Best of both']]);
+  assert.deepEqual(errors, []);
+});
+
+test('public split has no row', async () => {
+  const {w, errors} = await open(false);
+  assert.equal(w.document.querySelector('#redo').hidden, true);
+  assert.deepEqual(errors, []);
+});

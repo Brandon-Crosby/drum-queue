@@ -2,6 +2,7 @@
 injected, so the same code runs locally (local_dev.py) and on Modal (modal_app.py).
 
   POST /api/jobs                       upload a song -> {id}
+  POST /api/jobs/{id}/redo             team only: split the same upload again with other models -> {id}
   GET  /api/jobs/{id}                  status, stage, stems
   POST /api/jobs/{id}/cancel           stop a split; it doesn't count toward the daily limit
   GET  /api/jobs/{id}/files/{name}     a stem (?dl=1 to download) or preview/<name>
@@ -247,6 +248,7 @@ def create_app(root, store, submit, settings=None, refresh=lambda: None, cancel=
         if j.get('team'):                           # which stage 1 / drum model split it, for the team's A/B
             keep['mix'] = j.get('mix')
             keep['kit'] = j.get('kit')
+            keep['redo_of'] = j.get('redo_of')
         keep['stems'] = [{k: s[k] for k in ('name', 'preview', 'stem', 'label', 'group', 'quiet')}
                          for s in j.get('stems') or []]
         keep['shots'] = [{k: s.get(k) for k in ('name', 'label', 'piece', 'seconds', 'count')}
@@ -284,7 +286,7 @@ def create_app(root, store, submit, settings=None, refresh=lambda: None, cancel=
         name = Path(name).stem[:120 - len(suffix)] + suffix
         vkey = visitor_key(request, S.salt, trusted)
         mine, total = counts(vkey)
-        is_team = bool(S.team_code) and hmac.compare_digest(team.encode(), S.team_code.encode())
+        is_team = is_team_code(team)
         if is_team:
             pass                                    # the team tests freely; the bot check still applies
         elif total >= S.daily_cap:
@@ -327,17 +329,58 @@ def create_app(root, store, submit, settings=None, refresh=lambda: None, cancel=
         loc = f'{country}-{region}' if country and region else (country or '??')
         bump(store, f'stats:{today()}:api', started=1, uploaders=1 if mine == 0 else 0,
              countries={country or '??': 1}, regions={loc: 1})
+        queue(jid, name, secs, vkey, is_team, mix, kit)
+        return {'id': jid, 'left': max(0, S.per_ip_per_day - mine - 1), 'team': is_team}
+
+    def is_team_code(team):
+        return bool(S.team_code) and hmac.compare_digest(team.encode(), S.team_code.encode())
+
+    def queue(jid, name, secs, vkey, is_team, mix, kit, **extra):
         # stage 1: the team may pick any offered model (Demucs vs BS-RoFormer A/B); everyone else gets the default
         mix_model = mix if is_team and mix in S.mix_choices else S.mix_choices[0]
         # stage 2 the same way: the team may pick any offered drum model; '' = the site's own
         kit_model = kit if is_team and kit in S.kit_choices else (S.kit_choices[0] if S.kit_choices else '')
         update_job(store, jid, status='queued', stage='Waiting for a GPU', name=name, created=time.time(),
                    stems=[], error='', day=today(), vkey=vkey, team=is_team, mix=mix_model, kit=kit_model,
-                   **eta_fields(secs))
+                   **eta_fields(secs), **extra)
         call = submit(jid)
         if call:
             update_job(store, jid, call=call)
-        return {'id': jid, 'left': max(0, S.per_ip_per_day - mine - 1), 'team': is_team}
+
+    def kept_upload(jid):
+        """A team split's original upload, which keep_team copied to team/<date> <id> <song>/input/."""
+        for d in sorted((root / 'team').glob(f'* {jid} *')) if (root / 'team').exists() else []:
+            f = next((d / 'input').glob('*'), None)
+            if f:
+                return f
+        return None
+
+    @app.post('/api/jobs/{jid}/redo')
+    def redo_job(request: Request, jid: str, token: str = Form(''), team: str = Form(''),
+                 mix: str = Form(''), kit: str = Form('')):
+        """Team only: split a kept upload again with other models, to compare setups on the same song.
+        Public uploads are deleted after splitting, so only team splits can be redone."""
+        j = job_or_404(jid)
+        if not is_team_code(team) or not j.get('team'):
+            raise HTTPException(403, 'Only team splits can be split again.')
+        if j.get('status') in ('queued', 'running'):
+            raise HTTPException(409, 'Wait for this split to finish, then split it again.')
+        refresh()                                    # the GPU container wrote the kept copy
+        src = kept_upload(jid)
+        if not src:
+            raise HTTPException(404, "The original upload for this split wasn't kept, so it can't be split again.")
+        ok, why = verify_turnstile(S.turnstile_secret, token)
+        if not ok:
+            bump(store, f'stats:{today()}:api', bot_blocked=1)
+            raise HTTPException(403, f'Bot check failed. Refresh the page and try again. ({why})')
+        new = uuid.uuid4().hex[:16]
+        d = root / 'jobs' / new / 'input'
+        d.mkdir(parents=True)
+        shutil.copy(src, d / src.name)
+        bump(store, f'stats:{today()}:api', started=1, redone=1)
+        queue(new, j.get('name') or src.name, j.get('duration') or j.get('secs'),
+              visitor_key(request, S.salt, trusted), True, mix, kit, redo_of=jid)
+        return {'id': new, 'team': True}
 
     def job_or_404(jid):
         if not JOB_ID.match(jid):
