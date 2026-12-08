@@ -135,9 +135,10 @@ document.querySelectorAll('#drop, [data-drop]').forEach(drop => {
   drop.addEventListener('keydown', e => { if ((e.key === 'Enter' || e.key === ' ') && !busy) { e.preventDefault(); input.click(); } });
   ['dragenter', 'dragover'].forEach(n => drop.addEventListener(n, e => { e.preventDefault(); drop.classList.add('over'); }));
   ['dragleave', 'drop'].forEach(n => drop.addEventListener(n, e => { e.preventDefault(); drop.classList.remove('over'); }));
-  drop.addEventListener('drop', e => { const f = e.dataTransfer.files[0]; if (f) start(f); });
+  drop.addEventListener('drop', takeDrop);
 });
-input.addEventListener('change', () => { const f = input.files[0]; input.value = ''; if (f) start(f); });
+input.addEventListener('change', () => { const fs = [...input.files]; input.value = ''; if (TEAM) startMany(fs, ''); else if (fs[0]) start(fs[0]); });
+if (TEAM) input.multiple = true;                // the team can pick a whole album at once
 // The whole page takes a dropped song: a file let go anywhere but a drop box would otherwise be opened by
 // the browser in its own tab (the song plays, the site is gone). Only file drags count, not text or links.
 let dragDepth = 0;
@@ -155,9 +156,39 @@ window.addEventListener('drop', e => {
   if (!fileDrag(e)) return;
   e.preventDefault(); endDrag();
   if (e.target.closest && e.target.closest('#drop, [data-drop]')) return;   // a drop box already took it
-  const f = e.dataTransfer.files[0];
-  if (f) { window.scrollTo({ top: 0, behavior: 'smooth' }); start(f); }
+  window.scrollTo({ top: 0, behavior: 'smooth' }); takeDrop(e);
 });
+// One song splits as always. The team can also drop several songs or a folder: that's an album.
+function takeDrop(e) {
+  const dt = e.dataTransfer;
+  if (!TEAM) { const f = dt.files[0]; if (f) start(f); return; }
+  // folders only show up as entries, and only during the drop event itself
+  const entries = [...(dt.items || [])].map(i => i.webkitGetAsEntry && i.webkitGetAsEntry()).filter(Boolean);
+  const files = [...dt.files];
+  if (entries.some(x => x.isDirectory)) filesIn(entries).then(r => startMany(r.files, r.folder)).catch(() => showMsg("Couldn't read that folder."));
+  else startMany(files, '');
+}
+async function filesIn(entries) {
+  const out = []; let folder = '';
+  const walk = async (en, depth) => {
+    if (en.isFile) { out.push(await new Promise((res, rej) => en.file(res, rej))); return; }
+    if (depth > 2) return;
+    if (!folder) folder = en.name;              // the album's name, until you change it
+    const r = en.createReader();
+    for (;;) {
+      const batch = await new Promise((res, rej) => r.readEntries(res, rej));
+      if (!batch.length) break;
+      for (const x of batch) await walk(x, depth + 1);
+    }
+  };
+  for (const en of entries) await walk(en, 0);
+  return { files: out, folder };
+}
+function startMany(files, folder) {
+  const songs = files.filter(f => AUD.test(f.name)).sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+  if (songs.length > 1) return startAlbum(songs, folder);
+  if (songs[0] || files[0]) start(songs[0] || files[0]);
+}
 
 // The invisible check takes a second or two after page load / after each upload; wait for it.
 async function waitToken(ms = 12000) {
@@ -277,7 +308,7 @@ async function poll(id) {
   const live = j.status === 'queued' || j.status === 'running';
   $('#cancelrow').hidden = !live;
   if (j.status === 'done' || j.status === 'error') tsUnpark();
-  if (j.status === 'done') { buildRedo(id, j); buildTakes(id, j); return showResult(id, j); }
+  if (j.status === 'done') { buildRedo(id, j); buildTakes(id, j); albumBack(j); return showResult(id, j); }
   if (j.status === 'error') { $('#steps').hidden = true; $('#log').hidden = true; showMsg(j.error || 'Something went wrong.'); loadLimits(); return; }
   showMsg(''); const k = stepOf(j); setStep(k); logTick(j, k);
   $('#jmeta').textContent = mmss(Date.now() / 1000 - j.created) + etaText(j);
@@ -303,6 +334,9 @@ $('#cancel').onclick = async () => {
 };
 function route() {
   const id = location.hash.slice(1);
+  const album = /^album-([a-f0-9]{16})$/.exec(id);
+  if (album) { current = null; stopMixer(); stopShot(); $('#job').style.display = 'none'; return openAlbum(album[1]); }
+  $('#albumv').hidden = true; albumOn = null;
   if (!/^[a-f0-9]{16}$/.test(id)) return;
   current = id; stopMixer(); stopShot();
   const known = store.get().find(x => x.id === id);
@@ -637,6 +671,107 @@ async function buildMixer(id, j) {
 $('#play').onclick = () => { if (!MX) return; if (MX.playing) stopMixer(true); else play(); };
 $('#stop').onclick = () => { stopMixer(false); stopShot(); };
 $('#reset').onclick = () => { if (!MX) return; MX.tracks.forEach(t => { t.solo = false; t.mute = t.x.group !== 'kit'; }); sound.includeBass = false; previewSound?.save(sound); apply(); };
+// ---------- albums (team only for now; premium later): up to 20 songs in, one kit out, sorted by sound
+const ALBUM_MAX = 20;
+let ALBUM = null, albumOn = null, albumTimer = 0;
+async function startAlbum(songs, folder) {
+  showMsg('');
+  if (busy) return;
+  const notes = [];
+  if (songs.length > ALBUM_MAX) { notes.push(`An album is up to ${ALBUM_MAX} songs, so only the first ${ALBUM_MAX} are used.`); songs = songs.slice(0, ALBUM_MAX); }
+  const big = songs.filter(f => f.size > LIM.max_mb * 1024 * 1024);
+  if (big.length) { notes.push(`Left out, over ${LIM.max_mb} MB: ${big.map(f => f.name).join(', ')}.`); songs = songs.filter(f => !big.includes(f)); }
+  if (songs.length < 2) { if (songs[0]) start(songs[0]); else showMsg(notes.join(' ')); return; }
+  busy = true; tsUnpark();
+  if (!(await waitToken())) { busy = false; return showMsg('Please finish the "verify you are human" check above, then try again.'); }
+  const name = folder || 'Album kit';
+  const fd = new FormData(); fd.append('token', tsToken); fd.append('team', TEAM); fd.append('name', name); fd.append('songs', songs.length);
+  if (MIX) fd.append('mix', MIX); if (KIT) fd.append('kit', KIT);
+  let r = null, d = {};
+  try { r = await fetch('/api/albums', { method: 'POST', body: fd }); d = await r.json().catch(() => ({})); } catch (_) {}
+  if (!r || !r.ok) { busy = false; resetTurnstile(); return showMsg(d.error || "Couldn't start the album. Please try again."); }
+  tsPark();
+  ALBUM = { id: d.id, files: songs, at: 0, errors: {}, notes };
+  store.add('album-' + d.id, name, `album · ${songs.length} songs`);
+  location.hash = 'album-' + d.id;
+  for (; ALBUM.at < songs.length; ALBUM.at++) {   // one at a time: the browser holds the files until each is up
+    drawAlbum();
+    const f = songs[ALBUM.at], up = new FormData();
+    up.append('file', f, f.name); up.append('team', TEAM); up.append('album', d.id);
+    try {
+      const res = await fetch('/api/jobs', { method: 'POST', body: up });
+      if (!res.ok) ALBUM.errors[f.name] = (await res.json().catch(() => ({}))).error || 'Upload failed.';
+    } catch (_) { ALBUM.errors[f.name] = 'Upload failed. Check your connection.'; }
+  }
+  busy = false; drawAlbum();
+}
+function openAlbum(aid) {
+  albumOn = aid; $('#albumv').hidden = false; $('#albumv').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  $('#asongs').replaceChildren(); $('#ameta').textContent = 'Loading…'; drawAlbum();
+}
+let albumData = null;
+async function drawAlbum() {
+  const aid = albumOn; if (!aid) return;
+  clearTimeout(albumTimer);
+  try {
+    const r = await fetch(`/api/albums/${aid}`);
+    if (r.ok) albumData = await r.json();
+    else if (r.status === 404) { albumData = null; $('#ameta').textContent = 'This album has expired (albums are kept for 24 hours).'; return; }
+  } catch (_) {}
+  if (albumOn !== aid || !albumData || albumData.id !== aid) { albumTimer = setTimeout(drawAlbum, 4000); return; }
+  const a = albumData, here = ALBUM && ALBUM.id === aid ? ALBUM : null;
+  const nameBox = $('#aname');
+  if (nameBox.dataset.album !== aid) {
+    nameBox.dataset.album = aid;
+    let saved = ''; try { saved = localStorage.getItem('dsAlbumName:' + aid) || ''; } catch (_) {}
+    nameBox.value = saved || a.name;
+  }
+  const uploading = here && here.at < here.files.length;
+  const list = $('#asongs'); list.replaceChildren();
+  const fin = x => x.status === 'done' || x.status === 'error';
+  a.songs.forEach(x => {
+    const li = el('li'), nm = el('span', 'an', x.name.replace(/\.[a-z0-9]{2,4}$/i, '')), st = el('span', 'as');
+    if (x.status === 'done') {
+      const open = el('a', null, 'Open'); open.href = '#' + x.id;
+      st.append(`${x.shots} sound${x.shots === 1 ? '' : 's'}` + (x.loops ? `, ${x.loops} loop${x.loops === 1 ? '' : 's'}` : '') + ' · ', open);
+      li.className = 'ok';
+    } else if (x.status === 'error') { st.textContent = x.error || 'Failed'; li.className = 'bad'; }
+    else { st.textContent = x.status === 'running' ? (x.stage || 'Splitting…') : (x.stage || 'Waiting'); li.className = 'on'; }
+    li.append(nm, st); list.append(li);
+  });
+  if (here) here.files.forEach((f, i) => {
+    if (i < here.at && !here.errors[f.name]) return;            // uploaded: listed above
+    const li = el('li', here.errors[f.name] ? 'bad' : 'on');
+    li.append(el('span', 'an', f.name.replace(/\.[a-z0-9]{2,4}$/i, '')),
+      el('span', 'as', here.errors[f.name] ? 'Not uploaded: ' + here.errors[f.name] : i === here.at ? 'Uploading…' : 'Waiting to upload'));
+    list.append(li);
+  });
+  const done = a.songs.filter(x => x.status === 'done').length;
+  const total = uploading ? here.files.length - Object.keys(here.errors).length : a.songs.length;
+  const all = !uploading && a.songs.every(fin);
+  const setup = setupName(a.songs[0] && a.songs[0].mix, a.songs[0] && a.songs[0].kit);
+  $('#ameta').textContent = `${done} of ${total} songs done` + (setup ? ' · ' + setup : '');
+  $('#anote').textContent = [...(here ? here.notes : []),
+    uploading ? `Keep this page open until every song has uploaded (${here.at} of ${here.files.length}).` : '',
+    !all ? 'Songs split one at a time; you can leave once they have all uploaded and come back to this page.' : '']
+    .filter(Boolean).join(' ');
+  const z = $('#azip');
+  z.textContent = all || !done ? 'Download album kit (.zip)' : `Download album kit so far (${done} of ${total} songs)`;
+  z.classList.toggle('off', !done); z.setAttribute('aria-disabled', String(!done));
+  z.href = done ? `/api/albums/${aid}/zip?name=${encodeURIComponent(nameBox.value.trim())}` : '#';
+  if (!all) albumTimer = setTimeout(drawAlbum, 4000);
+}
+$('#aname').addEventListener('input', () => {
+  const aid = $('#aname').dataset.album;
+  try { localStorage.setItem('dsAlbumName:' + aid, $('#aname').value); } catch (_) {}
+  if ($('#azip').getAttribute('aria-disabled') === 'false') $('#azip').href = `/api/albums/${aid}/zip?name=${encodeURIComponent($('#aname').value.trim())}`;
+});
+$('#azip').addEventListener('click', e => { if ($('#azip').getAttribute('aria-disabled') === 'true') e.preventDefault(); });
+function albumBack(j) {
+  const a = $('#albumback'); a.hidden = !j.album;
+  if (j.album) a.href = '#album-' + j.album;
+}
+$('#aagain').onclick = () => { albumOn = null; clearTimeout(albumTimer); $('#albumv').hidden = true; history.replaceState(null, '', location.pathname); renderRecent(); loadLimits(); window.scrollTo({ top: 0, behavior: 'smooth' }); };
 $('#again').onclick = () => { stopMixer(false); stopShot(); current = null; history.replaceState(null, '', location.pathname); $('#job').style.display = 'none'; renderRecent(); loadLimits(); window.scrollTo({ top: 0, behavior: 'smooth' }); };
 document.addEventListener('keydown', e => { if (e.code === 'Space' && MX && MX.ready && !/INPUT|SELECT|TEXTAREA|BUTTON|A/.test(document.activeElement.tagName)) { e.preventDefault(); $('#play').click(); } });
 window.addEventListener('resize', () => { if (MX && MX.ready) { MX.tracks.forEach(peaks); draw(); } });

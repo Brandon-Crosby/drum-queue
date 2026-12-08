@@ -260,6 +260,13 @@ class Splitter:
                             publish=vol.commit)
         finally:
             vol.commit()
+            album = (DictStore(kv).get(f'job:{jid}') or {}).get('album')
+            if album:                           # an album song finished: start the album's next one
+                try:
+                    service.album_feed(DictStore(kv), album, lambda n: Splitter().split.spawn(n).object_id,
+                                       int(os.environ.get('ALBUM_GPUS', '1')))
+                except Exception as e:
+                    print(f'album {album}: could not start the next song: {e!r}', flush=True)
 
 
 @app.function(image=web_image, volumes={'/data': vol}, secrets=secrets + team_secret, scaledown_window=300,
@@ -282,7 +289,7 @@ def api():
         except Exception:                       # reload refuses while files are open; retry next time
             pass
 
-    return service.create_app('/data', DictStore(kv), submit, refresh=refresh, cancel=cancel)
+    return service.create_app('/data', DictStore(kv), submit, refresh=refresh, cancel=cancel, commit=vol.commit)
 
 
 @app.function(image=web_image, volumes={'/data': vol}, secrets=secrets, schedule=modal.Period(hours=1))

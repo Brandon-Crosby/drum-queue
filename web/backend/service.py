@@ -4,6 +4,10 @@ injected, so the same code runs locally (local_dev.py) and on Modal (modal_app.p
   POST /api/jobs                       upload a song -> {id}
   POST /api/jobs/{id}/redo             team only: split the same upload again with other models -> {id}
   POST /api/jobs/{id}/takes            team only: every split of the same song still up -> {takes: [...]}
+  POST /api/albums                     team only: start an album (up to 20 songs) -> {id}; songs then upload
+                                       one by one to /api/jobs with album=<id>
+  GET  /api/albums/{id}                the album's songs and how far each has got
+  GET  /api/albums/{id}/zip?name=      the album kit: every song's one-shots in Kick/Snare/... folders, Loops/, MIDI/
   GET  /api/jobs/{id}                  status, stage, stems
   POST /api/jobs/{id}/cancel           stop a split; it doesn't count toward the daily limit
   GET  /api/jobs/{id}/files/{name}     a stem (?dl=1 to download) or preview/<name>
@@ -67,6 +71,11 @@ class Settings:
         # Stage-2 drum models (kick/snare/perc/hh) the team can pick per upload, by name (modal_app.KIT_OPTIONS);
         # the first is the site's own and the only one the public gets. Empty = no picker.
         self.kit_choices = [k.strip() for k in os.environ.get('KIT_CHOICES', '').split(',') if k.strip()]
+        # Album uploads (team only for now; premium later): most songs per album, and how many of one
+        # album's songs split at once. The rest wait their turn, so an album never takes every GPU
+        # from the public (modal_app MAX_GPUS is the total).
+        self.album_max = env_int('ALBUM_MAX_SONGS', 20)
+        self.album_gpus = env_int('ALBUM_GPUS', 1)
 
 
 # How a team split's setup reads in its download names (stage 1 + drum model).
@@ -99,6 +108,40 @@ def update_job(store, jid, **kw):
     j.update(kw)
     store.put(f'job:{jid}', j)
     return j
+
+
+ALBUM_WAIT = "Waiting for the album's earlier songs"
+
+
+def album_feed(store, aid, submit, limit=1):
+    """Start the album's next waiting songs, so at most `limit` of them are on a GPU at once.
+    Called after each song uploads (API) and after each song finishes (GPU container)."""
+    a = store.get(f'album:{aid}') or {}
+    jobs = [(jid, store.get(f'job:{jid}') or {}) for jid in a.get('jobs', [])]
+    busy = sum(1 for _, j in jobs if j.get('status') in ('queued', 'running') and not j.get('held'))
+    started = []
+    for jid, j in jobs:
+        if busy >= limit:
+            break
+        if j.get('held') and j.get('status') == 'queued' and not j.get('cancelled'):
+            update_job(store, jid, held=False, queued_at=time.time(), stage='Waiting for a GPU')
+            call = submit(jid)
+            if call:
+                update_job(store, jid, call=call)
+            busy += 1
+            started.append(jid)
+    return started
+
+
+def clean_album_name(name):
+    name = re.sub(r'[\x00-\x1f/\\:*?"<>|]', ' ', name or '').strip().strip('.')
+    return re.sub(r'\s+', ' ', name)[:80] or 'Album kit'
+
+
+# Album kit folders, by the kit maker's piece names (clean.write_kit: kick/snare/perc/hh; the older
+# oneshots.make_kit adds toms/ride/crash).
+ALBUM_FOLDERS = {'kick': 'Kick', 'snare': 'Snare', 'perc': 'Percussion', 'hh': 'Hats', 'toms': 'Toms',
+                 'ride': 'Cymbals', 'crash': 'Cymbals'}
 
 
 def bump(store, key, **inc):
@@ -198,10 +241,11 @@ QUEUE_TIMEOUT = 8 * 60      # waiting this long for a GPU = give up and hand the
 RUN_TIMEOUT = 20 * 60       # a split running this long means the GPU worker died
 
 
-def create_app(root, store, submit, settings=None, refresh=lambda: None, cancel=lambda call_id: None):
+def create_app(root, store, submit, settings=None, refresh=lambda: None, cancel=lambda call_id: None,
+               commit=lambda: None):
     """root: folder holding jobs/<id>/...; store: job records + counters;
     submit(job_id): start the GPU work, may return a call id; cancel(call_id): stop it;
-    refresh(): see files another container just wrote."""
+    refresh(): see files another container just wrote; commit(): make this container's files visible."""
     S = settings or Settings()
     root = Path(root)
     app = FastAPI(title='Drum splitter API', docs_url=None, redoc_url=None)
@@ -235,8 +279,11 @@ def create_app(root, store, submit, settings=None, refresh=lambda: None, cancel=
             for k in (f"n:{j['day']}:{j['vkey']}", f"n:{j['day']}:all"):
                 store.put(k, max(0, store.get(k, 0) - 1))
         bump(store, f'stats:{today()}:api', **{why: 1})
-        return update_job(store, jid, status='error', stage='Stopped', error=msg, cancelled=True,
-                          refunded=True, finished=time.time())
+        j = update_job(store, jid, status='error', stage='Stopped', error=msg, cancelled=True,
+                       refunded=True, finished=time.time())
+        if j.get('album'):
+            album_feed(store, j['album'], submit, S.album_gpus)
+        return j
 
     def eta_fields(secs):
         rate, wait = eta_model(store)
@@ -250,6 +297,7 @@ def create_app(root, store, submit, settings=None, refresh=lambda: None, cancel=
             keep['mix'] = j.get('mix')
             keep['kit'] = j.get('kit')
             keep['redo_of'] = j.get('redo_of')
+            keep['album'] = j.get('album')
         keep['stems'] = [{k: s[k] for k in ('name', 'preview', 'stem', 'label', 'group', 'quiet')}
                          for s in j.get('stems') or []]
         keep['shots'] = [{k: s.get(k) for k in ('name', 'label', 'piece', 'seconds', 'count')}
@@ -276,7 +324,7 @@ def create_app(root, store, submit, settings=None, refresh=lambda: None, cancel=
 
     @app.post('/api/jobs')
     def create_job(request: Request, file: UploadFile = File(...), token: str = Form(''), team: str = Form(''),
-                   mix: str = Form(''), kit: str = Form('')):
+                   mix: str = Form(''), kit: str = Form(''), album: str = Form('')):
         # Plain def (not async): FastAPI runs it in a worker thread, so the blocking job-store and
         # Modal calls below never stall other visitors' requests.
         name = re.sub(r'[\x00-\x1f/\\]', '_', Path(file.filename or 'song').name)
@@ -296,7 +344,14 @@ def create_app(root, store, submit, settings=None, refresh=lambda: None, cancel=
         elif mine >= S.per_ip_per_day:
             bump(store, f'stats:{today()}:api', limited=1)
             raise HTTPException(429, "You've used today's free splits. Come back tomorrow.")
-        ok, why = verify_turnstile(S.turnstile_secret, token)
+        a = None
+        if album:                                   # one song of an album: the album passed the bot check
+            a = store.get(f'album:{album}') if JOB_ID.match(album) else None
+            if not is_team or not a:
+                raise HTTPException(403, 'That album has expired or does not exist.')
+            if len(a['jobs']) >= a['songs']:
+                raise HTTPException(400, f"That album is full ({a['songs']} songs).")
+        ok, why = (True, '') if a else verify_turnstile(S.turnstile_secret, token)
         if not ok:
             bump(store, f'stats:{today()}:api', bot_blocked=1)
             # The code (e.g. invalid-input-secret, timeout-or-duplicate) shows up small in the message,
@@ -330,20 +385,29 @@ def create_app(root, store, submit, settings=None, refresh=lambda: None, cancel=
         loc = f'{country}-{region}' if country and region else (country or '??')
         bump(store, f'stats:{today()}:api', started=1, uploaders=1 if mine == 0 else 0,
              countries={country or '??': 1}, regions={loc: 1})
-        queue(jid, name, secs, vkey, is_team, mix, kit)
+        if a:                                       # wait its turn; album_feed sends it to a GPU
+            a['jobs'].append(jid)
+            store.put(f'album:{album}', a)
+            queue(jid, name, secs, vkey, True, a['mix'], a['kit'], album=album, held=True, stage=ALBUM_WAIT)
+            commit()                                # make the upload visible to a GPU container later
+            album_feed(store, album, submit, S.album_gpus)
+        else:
+            queue(jid, name, secs, vkey, is_team, mix, kit)
         return {'id': jid, 'left': max(0, S.per_ip_per_day - mine - 1), 'team': is_team}
 
     def is_team_code(team):
         return bool(S.team_code) and hmac.compare_digest(team.encode(), S.team_code.encode())
 
-    def queue(jid, name, secs, vkey, is_team, mix, kit, **extra):
+    def queue(jid, name, secs, vkey, is_team, mix, kit, held=False, stage='Waiting for a GPU', **extra):
         # stage 1: the team may pick any offered model (Demucs vs BS-RoFormer A/B); everyone else gets the default
         mix_model = mix if is_team and mix in S.mix_choices else S.mix_choices[0]
         # stage 2 the same way: the team may pick any offered drum model; '' = the site's own
         kit_model = kit if is_team and kit in S.kit_choices else (S.kit_choices[0] if S.kit_choices else '')
-        update_job(store, jid, status='queued', stage='Waiting for a GPU', name=name, created=time.time(),
+        update_job(store, jid, status='queued', stage=stage, name=name, created=time.time(),
                    stems=[], error='', day=today(), vkey=vkey, team=is_team, mix=mix_model, kit=kit_model,
-                   **eta_fields(secs), **extra)
+                   held=held, **eta_fields(secs), **extra)
+        if held:
+            return
         call = submit(jid)
         if call:
             update_job(store, jid, call=call)
@@ -404,6 +468,82 @@ def create_app(root, store, submit, settings=None, refresh=lambda: None, cancel=
                               'created': t.get('created')})
         return {'takes': sorted(takes, key=lambda t: t['created'] or 0)}
 
+    # ---------- albums: up to 20 songs in, one kit out (team only for now; premium later)
+    @app.post('/api/albums')
+    def create_album(request: Request, token: str = Form(''), team: str = Form(''), name: str = Form(''),
+                     songs: int = Form(...), mix: str = Form(''), kit: str = Form('')):
+        if not is_team_code(team):
+            raise HTTPException(403, 'Album uploads are for the team for now.')
+        if not 2 <= songs <= S.album_max:
+            raise HTTPException(400, f'An album is 2 to {S.album_max} songs.')
+        ok, why = verify_turnstile(S.turnstile_secret, token)
+        if not ok:
+            bump(store, f'stats:{today()}:api', bot_blocked=1)
+            raise HTTPException(403, f'Bot check failed. Refresh the page and try again. ({why})')
+        aid = uuid.uuid4().hex[:16]
+        store.put(f'album:{aid}', {'name': clean_album_name(name), 'songs': songs, 'jobs': [], 'created': time.time(),
+                                   'mix': mix, 'kit': kit})
+        bump(store, f'stats:{today()}:api', albums=1)
+        return {'id': aid}
+
+    def album_or_404(aid):
+        a = store.get(f'album:{aid}') if JOB_ID.match(aid) else None
+        if not a:
+            raise HTTPException(404, 'This album has expired or does not exist.')
+        return a
+
+    @app.get('/api/albums/{aid}')
+    def get_album(aid: str):
+        a = album_or_404(aid)
+        songs = []
+        for jid in a['jobs']:
+            j = get_job(jid) if store.get(f'job:{jid}') else {'id': jid, 'status': 'error', 'error': 'Expired.'}
+            songs.append({**{k: j.get(k) for k in ('id', 'name', 'status', 'stage', 'error', 'mix', 'kit', 'duration')},
+                          'shots': len(j.get('shots') or []), 'loops': len(j.get('loops') or [])})
+        return {'id': aid, 'name': a['name'], 'songs': songs, 'expected': a['songs'], 'created': a['created']}
+
+    @app.get('/api/albums/{aid}/zip')
+    def album_zip(aid: str, name: str = ''):
+        """<Album>/Kick/<song> - Kick 1.wav, .../Snare, Percussion, Hats, Loops/, MIDI/ - every finished song's
+        kit, sorted by sound, each file still named after its song."""
+        a = album_or_404(aid)
+        top = clean_album_name(name or a['name'])
+        done = [(jid, store.get(f'job:{jid}') or {}) for jid in a['jobs']]
+        done = [(jid, j) for jid, j in done if j.get('status') == 'done']
+        if not done:
+            raise HTTPException(409, 'No songs have finished yet.')
+        tmp = tempfile.NamedTemporaryFile(suffix='.zip', delete=False)
+        tmp.close()
+        used = set()
+
+        def put(z, f, folder, fname):
+            path, n = f'{top}/{folder}/{fname}', 2
+            while path.lower() in used:             # two songs with the same title
+                path, n = f'{top}/{folder}/{Path(fname).stem} ({n}){Path(fname).suffix}', n + 1
+            used.add(path.lower())
+            z.write(f, path)
+
+        with zipfile.ZipFile(tmp.name, 'w', zipfile.ZIP_STORED) as z:
+            for jid, j in done:
+                for s in j.get('shots') or []:
+                    try:
+                        put(z, shot_file(jid, j, s['name']), ALBUM_FOLDERS.get(s.get('piece'), 'Other'), s['name'])
+                    except HTTPException:
+                        pass                        # a file gone missing: leave it out, keep the rest
+                for s in j.get('loops') or []:
+                    try:
+                        put(z, shot_file(jid, j, s['name']), 'Loops', s['name'])
+                    except HTTPException:
+                        pass
+                if j.get('groove'):
+                    try:
+                        put(z, groove_file(jid, j), 'MIDI', j['groove'])
+                    except HTTPException:
+                        pass
+        from starlette.background import BackgroundTask
+        return FileResponse(tmp.name, media_type='application/zip', background=BackgroundTask(os.unlink, tmp.name),
+                            filename=f'{top}.zip')
+
     def job_or_404(jid):
         if not JOB_ID.match(jid):
             raise HTTPException(404)
@@ -417,7 +557,8 @@ def create_app(root, store, submit, settings=None, refresh=lambda: None, cancel=
         j = job_or_404(jid)
         now = time.time()
         # Watchdog: nobody should sit on "Waiting for a free GPU" (or a dead worker) forever.
-        if j.get('status') == 'queued' and now - (j.get('created') or now) > QUEUE_TIMEOUT:
+        if j.get('status') == 'queued' and not j.get('held') and \
+                now - (j.get('queued_at') or j.get('created') or now) > QUEUE_TIMEOUT:
             j = stop_job(jid, j, "Our GPUs are all busy right now, so we stopped this one. It didn't count "
                                  "toward your free splits. Please try again in a few minutes.", 'stalled')
         elif j.get('status') == 'running' and now - (j.get('started') or now) > RUN_TIMEOUT:
@@ -652,6 +793,8 @@ def cleanup(root, store, keep_hours=24):
     old = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=2)).strftime('%Y-%m-%d')
     for k in store.keys():
         if k.startswith('n:') and k.split(':')[1] < old:
+            store.pop(k)
+        elif k.startswith('album:') and ((store.get(k) or {}).get('created') or 0) < cutoff:
             store.pop(k)
     return n
 
