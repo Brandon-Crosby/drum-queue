@@ -85,7 +85,7 @@ MAX_GPUS = 2                   # most songs splitting at once; extra jobs wait i
 MAX_MINUTES = 8
 KEEP_HOURS = 24
 PUBLIC_ENV = dict(MAX_MINUTES=str(MAX_MINUTES), KEEP_HOURS=str(KEEP_HOURS),
-                  LIMIT_PER_IP='3', DAILY_CAP='300', MAX_UPLOAD_MB='30')
+                  LIMIT_PER_IP='3', DAILY_CAP='300', MAX_UPLOAD_MB='50')
 if STAGE:                      # testing shares the Modal budget with the live site: keep it small
     MAX_GPUS = 1
     PUBLIC_ENV.update(LIMIT_PER_IP='15', DAILY_CAP='15')
