@@ -20,7 +20,7 @@ export async function onRequest({ request, env }) {
 
   const init = { method: request.method, headers, redirect: 'manual' };
   if (!['GET', 'HEAD'].includes(request.method)) {
-    init.body = request.body;            // streamed, so a 30 MB upload never sits in memory
+    init.body = request.body;            // streamed, so a 50 MB upload never sits in memory
     init.duplex = 'half';
   }
   const resp = await fetch(target, init);

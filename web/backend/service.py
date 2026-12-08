@@ -44,7 +44,7 @@ def env_int(name, default):
 
 class Settings:
     def __init__(self):
-        self.max_mb = env_int('MAX_UPLOAD_MB', 30)
+        self.max_mb = env_int('MAX_UPLOAD_MB', 50)
         self.max_minutes = env_int('MAX_MINUTES', 8)
         self.per_ip_per_day = env_int('LIMIT_PER_IP', 3)
         self.daily_cap = env_int('DAILY_CAP', 300)          # all visitors combined; protects your bill
