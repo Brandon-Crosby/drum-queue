@@ -303,13 +303,20 @@ class ComboKit:
         import soundfile as sf
         ra, sr = self.a.demix(audio)
         rb, second_sr = self.b.demix(audio)
-        mixture, mixture_sr = sf.read(str(audio), dtype='float32', always_2d=True)
-        if sr != second_sr or sr != mixture_sr:
-            raise ValueError('Kit models and mixture must use the same sample rate')
-        if mixture.shape[1] == 1:
-            mixture = np.repeat(mixture, 2, axis=1)
+        mixture = None
+        try:
+            samples, mixture_sr = sf.read(str(audio), dtype='float32', always_2d=True)
+        except (OSError, sf.LibsndfileError) as exc:
+            print(f'Percussion level guard skipped: could not read drum input ({exc})', flush=True)
+        else:
+            if sr == second_sr == mixture_sr:
+                if samples.shape[1] == 1:
+                    samples = np.repeat(samples, 2, axis=1)
+                mixture = samples[:, :2].T
+            else:
+                print(f'Percussion level guard skipped: sample rates {sr}, {second_sr}, {mixture_sr}', flush=True)
         return write_kit_stems(kitcombo.combine(ra, rb, self.take), sr, work,
-                               mixture=mixture[:, :2].T)
+                               mixture=mixture)
 
 
 def write_kit_stems(res, sr, work, *, mixture=None):

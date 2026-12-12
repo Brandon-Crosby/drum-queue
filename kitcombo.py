@@ -72,9 +72,11 @@ def bound_percussion_level(res, mixture):
     percussion = np.asarray(res['perc'])
     mixture = np.asarray(mixture)
     if percussion.ndim != 2 or percussion.shape != mixture.shape or not percussion.size:
-        raise ValueError('Percussion and mixture must have matching channels and samples')
+        print(f'Percussion level guard skipped: percussion {percussion.shape}, mixture {mixture.shape}', flush=True)
+        return res
     if not np.isfinite(percussion).all() or not np.isfinite(mixture).all():
-        raise ValueError('Non-finite percussion or mixture audio')
+        print('Percussion level guard skipped: non-finite audio', flush=True)
+        return res
     output_power = float(np.mean(np.square(percussion, dtype=np.float64)))
     input_power = float(np.mean(np.square(mixture, dtype=np.float64)))
     if input_power <= 1e-12 or output_power <= input_power:
