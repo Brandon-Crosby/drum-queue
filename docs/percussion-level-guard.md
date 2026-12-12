@@ -8,6 +8,9 @@ Single-model splitting is unchanged.
 The gain is `min(1, sqrt(input_power / percussion_power))`, shared by both
 channels for the entire track. Silent inputs are left alone. This corrects
 level; it does not improve source separation or change the waveform's timbre.
+If the guard cannot reread the input, the sample rates or shapes differ, or
+the audio contains non-finite values, it logs the reason and exports the
+original folded stems.
 It adds no model calls, packages or interface changes.
 
 ## Evaluation
